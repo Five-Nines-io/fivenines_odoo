@@ -176,9 +176,12 @@ enrollment (the issue's install flow, step 4), or attach the existing monitors w
 - **Ignored** (`410` with `code: "ignored"`, on `/enroll` or `/collect`): final. The module
   keeps its secret but makes no automatic request at all any more. "Send now" asks once (a
   database un-ignored in Fivenines answers 200 and resumes); "Re-enroll" with a key proposes
-  the database anew. The status is recorded with the fingerprint it applies to: an ignored copy
-  stays silent, while a new copy of an ignored database still announces itself (its fingerprint
-  changed). A `410` WITHOUT `code: "ignored"` (a retired path, a CDN) is a retryable failure,
+  the database anew. The status is recorded with the copy it applies to: an ignored copy stays
+  silent. A new copy of an ignored database announces itself once with the copied secret (its
+  fingerprint changed), and the server answers it `410` too: **an ignored database's secret gets
+  `410` whatever it announces**, and nothing opens. Ignore is final for that database and for
+  what is copied from it (no spam chains of proposals). The copy then holds as ignored; only
+  "Re-enroll" with a key proposes it (the key path, a new proposal). A `410` WITHOUT `code: "ignored"` (a retired path, a CDN) is a retryable failure,
   never the final state; likewise a `202` without `state: "pending"` is not an acknowledgement.
 - **A copy whose copied secret cannot announce it** enrolls with the enrollment key at once,
   sent to the URL of the key's own level (section 2), never to the endpoint that issued the
@@ -204,7 +207,9 @@ Server notes:
 - `token`: `SecureRandom.hex(32)`, unique, revocable on its own, like `Host#client_token`.
 - Store the fingerprint (hash + components) on the instance (needed for the 409 rule).
 - An enrollment with `credential: "instance_secret"`: authenticate the secret like `/collect`
-  (401 when unknown or revoked, 403 when that secret's own database is disabled). If the fingerprint equals the instance's stored one and the
+  (401 when unknown or revoked, 403 when that secret's own database is disabled, **410
+  `{"status":"error","code":"ignored"}` when that database is ignored, whatever the body
+  announces: nothing opens**). If the fingerprint equals the instance's stored one and the
   reason is not `conflict`, answer that same instance (200, nothing changes). Otherwise this is a
   copy of that instance, in the same organization: create a NEW instance with a new token,
   `previous_instance_id` = the secret's instance, state `pending`, and answer 202. The original
@@ -496,7 +501,8 @@ The module compares the current fingerprint with the one stored at enrollment, b
   `reason: "fingerprint_changed"`, `changed`, `previous_instance_id`), without waiting for the
   original's backoff (its own failed announcements back off, section 7). The
   server mints a new secret for a new, proposed (pending) database; the copy stores it and the
-  copied secret is gone. Until that succeeds the copy pushes nothing with the copied secret.
+  copied secret is gone. The secret of an IGNORED database gets `410` instead, whatever the copy
+  announces: Ignore covers the copies too, and the copy holds as ignored (section 3). Until that succeeds the copy pushes nothing with the copied secret.
   Production keeps its own secret, so the two never report as one.
 - **Neutralized copies** (Odoo.sh staging/dev, `odoo-bin neutralize`, neutralized duplicates):
   the module adds nothing to Odoo's neutralization, so the copy keeps the secret, the instance id
@@ -680,4 +686,6 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
   state, `ok` added, attention jobs first, at most 300; `crons.jobs_complete: true` says it is the
   full set (absent from modules 1.0 and 1.1, which send the attention subset). Canonical example
   changed: `push_full.json` (`crons.jobs` holds the two scheduled actions of a fresh database,
-  `jobs_complete` added).
+  `jobs_complete` added). Also (fivenines_odoo #13): an ignored database's secret gets `410`
+  on `/enroll` whatever it announces, and nothing opens; a copy of an ignored database then
+  holds as ignored.

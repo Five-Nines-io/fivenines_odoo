@@ -162,6 +162,11 @@ _CREDENTIAL_MASKS = (
     # Authorization / Proxy-Authorization values
     (re.compile(r'(?i)\b((?:proxy-)?authorization)(["\']?\s{0,4}[:=]\s{0,4}["\']?)'
                 r'((?:bearer|basic|token|digest)\s{1,4})?[^\s"\',;]{1,4096}'), r'\1\2\3***'),
+    # a QUOTED value, masked whole through its closing quote (spaces and
+    # punctuation included, escaped quotes skipped): password="correct horse",
+    # "api_key": 'a;b c'. Before the unquoted pattern, which stops at a space.
+    (re.compile(r'(?i)\b(' + _SECRET_NAME + r')(["\']?\s{0,4}[:=]\s{0,4})(["\'])'
+                r'(?:\\.|(?!\3)[^\\\n]){0,4096}\3?'), r'\1\2\3***\3'),
     # password=..., "api_key": "...", ?token=..., secret: ...
     (re.compile(r'(?i)\b(' + _SECRET_NAME + r')(["\']?\s{0,4}[:=]\s{0,4}["\']?)([^\s"\',;&}]{1,4096})'),
      r'\1\2***'),
@@ -327,6 +332,9 @@ class _DropBelow(logging.Filter):
         return not (record.name == self.logger_name and record.levelno < self.level)
 
 
+_EMITTING = threading.local()
+
+
 class FiveninesHandler(logging.Handler):
     def __init__(self, collector):
         super().__init__(logging.NOTSET)
@@ -336,6 +344,15 @@ class FiveninesHandler(logging.Handler):
         pass
 
     def emit(self, record):
+        if getattr(_EMITTING, 'busy', False):
+            return  # logged while we handle a record (e.g. by an argument's __str__)
+        _EMITTING.busy = True
+        try:
+            self._emit(record)
+        finally:
+            _EMITTING.busy = False
+
+    def _emit(self, record):
         try:
             if self.collector.ignore_pid == os.getpid():
                 return  # prefork master (see Collector.ignore_pid)
@@ -389,6 +406,7 @@ class Collector:
         # After a fork: fresh lock (the parent's could be held by a thread that
         # does not exist here), fresh counters, no flusher thread yet.
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._pid = os.getpid()
         self._started_at = None
         self._data = {}
@@ -490,8 +508,18 @@ class Collector:
             stats.record_request(self._stats(dbname), code, total_ms, sql_queries, sql_time_ms)
 
     def on_log(self, dbname, level, fingerprint, info, sample=None):
+        now = time.time()
+        if callable(sample):
+            # Built OUTSIDE the lock: building it formats the record (its
+            # arguments' __str__ may log, re-entering the handler) and masks
+            # credentials (~1 ms). Under the lock, a nested log call would
+            # deadlock this non-reentrant lock and, through the logging
+            # handler lock, every thread that logs.
+            with self._lock:
+                wanted = stats.wants_sample(self._data.get(dbname), fingerprint, now)
+            sample = sample() if wanted else None
         with self._lock:
-            stats.record_log(self._stats(dbname), level, fingerprint, info, sample)
+            stats.record_log(self._stats(dbname), level, fingerprint, info, sample, now=now)
 
     # -- flushing ---------------------------------------------------------
     def snapshot(self, dbname):
@@ -501,7 +529,19 @@ class Collector:
             return None if data is None else copy.deepcopy(data)
 
     def flush(self, dbname=None):
-        """Write this process's cumulative counters (atomic rename)."""
+        """Write this process's cumulative counters (atomic rename).
+
+        One flush at a time (the flusher thread, the cron's own flush): the
+        snapshot and its write happen under the flush lock, so a later snapshot
+        is never overwritten by an earlier one. A file that went backwards would
+        read as a new process life and its counters would be sent twice.
+        """
+        if self._pid != os.getpid():
+            self._reset_process()
+        with self._flush_lock:
+            self._flush_locked(dbname)
+
+    def _flush_locked(self, dbname):
         with self._lock:
             self._check_fork()
             names = [dbname] if dbname else list(self._dirty)

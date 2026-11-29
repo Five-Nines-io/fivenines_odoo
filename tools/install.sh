@@ -44,6 +44,21 @@ RELEASE_URL="${FIVENINES_RELEASE_URL:-$DEFAULT_RELEASE_URL}"
 TEST_MODE="${FIVENINES_TEST:-}"
 DRY_RUN=""
 WORK=""
+TMP_CONF=""
+
+cleanup() {
+    if [ -n "$TMP_CONF" ]; then rm -f "$TMP_CONF"; fi
+    if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+
+# Absolute paths first, then run from / : root must never import or read
+# anything from the caller's directory (python3 puts it on sys.path).
+abs_path() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac; }
+[ -z "$LOCAL_ZIP" ] || LOCAL_ZIP=$(abs_path "$LOCAL_ZIP")
+CONF=$(abs_path "$CONF")
+ADDONS_DIR=$(abs_path "$ADDONS_DIR")
+cd /
 
 usage() {
     cat <<EOF
@@ -135,7 +150,7 @@ docker_steps() {
             say "  Its /mnt/extra-addons is the host directory $src. Put the module there:"
             say "    curl -fsSL $(zip_url) -o /tmp/$MODULE.zip"
             say "    sudo rm -rf '$src/$MODULE'"
-            say "    sudo python3 -m zipfile -e /tmp/$MODULE.zip '$src'"
+            say "    sudo python3 -I -m zipfile -e /tmp/$MODULE.zip '$src'"
             say "    sudo chmod -R a+rX '$src/$MODULE'"
             say "  Then restart the container: docker restart $name"
         else
@@ -180,7 +195,7 @@ unpack_zip() {  # zip dest
     if command -v unzip >/dev/null 2>&1; then
         unzip -q "$1" -d "$2"
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -m zipfile -e "$1" "$2"
+        python3 -I -m zipfile -e "$1" "$2"
     else
         die "unzip or python3 is needed to unpack the module"
     fi
@@ -240,7 +255,7 @@ service_user() {
 default_odoo_addons() {  # the package's own addons directory
     local d=/usr/lib/python3/dist-packages/odoo/addons
     [ -d "$d" ] && { printf '%s\n' "$d"; return; }
-    d=$(python3 -c 'import os, odoo; print(os.path.join(os.path.dirname(odoo.__file__), "addons"))' 2>/dev/null || true)
+    d=$(python3 -I -c 'import os, odoo; print(os.path.join(os.path.dirname(odoo.__file__), "addons"))' 2>/dev/null || true)
     [ -n "$d" ] && [ -d "$d" ] && printf '%s\n' "$d"
 }
 
@@ -277,7 +292,11 @@ add_to_addons_path() {  # dir
     cp -p "$CONF" "$backup"
     say "Backed up $CONF to $backup"
     # Rewrite in place (keeps the file's owner and mode): replace the active
-    # addons_path of [options], or add one at the end of that section.
+    # addons_path of [options], or add one at the end of that section. The
+    # new content goes through an exclusive temporary file (mktemp: random
+    # name, mode 0600), never a predictable, world-readable one: odoo.conf holds
+    # the database password.
+    TMP_CONF=$(mktemp "$CONF.fivenines-XXXXXX")
     NEW_VALUE="$new" awk '
         BEGIN { value = ENVIRON["NEW_VALUE"]; done = 0 }
         /^[[:space:]]*\[/ {
@@ -289,9 +308,10 @@ add_to_addons_path() {  # dir
         }
         { print }
         END { if (in_options && !done) print "addons_path = " value }
-    ' "$backup" > "$CONF.fivenines-tmp"
-    cat "$CONF.fivenines-tmp" > "$CONF"
-    rm -f "$CONF.fivenines-tmp"
+    ' "$backup" > "$TMP_CONF"
+    cat "$TMP_CONF" > "$CONF"
+    rm -f "$TMP_CONF"
+    TMP_CONF=""
     in_addons_path "$dir" || die "could not set addons_path in $CONF (backup: $backup)"
     say "Set in $CONF: addons_path = $new"
 }
@@ -324,7 +344,6 @@ install_debian() {
 
     step "Getting the module"
     WORK=$(mktemp -d)
-    trap 'rm -rf "$WORK"' EXIT
     src=$(get_module "$WORK")
     new_version=$(manifest_version "$src")
     say "Module version: ${new_version:-unknown}${old_version:+ (installed: $old_version)}"
@@ -345,7 +364,10 @@ install_debian() {
         if [ -e "$target" ]; then
             mv "$target" "$staging/previous"
         fi
-        mv "$staging/$MODULE" "$target"
+        if ! mv "$staging/$MODULE" "$target"; then
+            if [ -e "$staging/previous" ]; then mv "$staging/previous" "$target"; fi
+            die "could not put the new module in $target (the previous copy is back in place)"
+        fi
         rm -rf "$staging"
         say "Done: $target (version ${new_version:-unknown})"
     fi

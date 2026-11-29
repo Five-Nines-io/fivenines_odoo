@@ -167,6 +167,16 @@ def wire_safe(value):
     return wire_text(str(value))
 
 
+def _scrub(message, token):
+    """`message` without `token`, raw or as repr() would quote it."""
+    if not token:
+        return message
+    for form in (token, repr(token)[1:-1], token.strip()):
+        if form:
+            message = message.replace(form, '***')
+    return message
+
+
 def encode_body(payload):
     """The bytes sent for `payload`: compact JSON, valid UTF-8, gzipped."""
     return gzip.compress(json.dumps(wire_safe(payload), separators=(',', ':')).encode('utf-8'))
@@ -192,9 +202,14 @@ class Client:
                 timeout=TIMEOUT, allow_redirects=False)
         except requests.exceptions.Timeout:
             return Result(RETRY, None, message='timeout')
+        except requests.exceptions.InvalidHeader:
+            # its message quotes the header value: the credential itself (e.g. a
+            # key pasted with a newline). Never let it reach a log or a status.
+            return Result(RETRY, None, message='InvalidHeader: the credential is not a valid header value')
         except requests.exceptions.RequestException as e:
-            # str(e) holds the URL (no secret: it is only in a header)
-            return Result(RETRY, None, message='%s: %s' % (type(e).__name__, str(e)[:200]))
+            # str(e) usually holds only the URL; scrub the credential anyway, in
+            # every form a message could quote it
+            return Result(RETRY, None, message='%s: %s' % (type(e).__name__, _scrub(str(e), token)[:200]))
         try:
             data = response.json()
         except ValueError:
