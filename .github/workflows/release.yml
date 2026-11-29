@@ -86,7 +86,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {odoo: "16.0", image: "debian:bullseye"}
+          - {odoo: "16.0", image: "ubuntu:jammy"}
           - {odoo: "17.0", image: "debian:bookworm"}
           - {odoo: "18.0", image: "ubuntu:noble"}
           - {odoo: "19.0", image: "ubuntu:noble"}
