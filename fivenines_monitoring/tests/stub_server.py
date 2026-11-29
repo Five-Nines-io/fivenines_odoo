@@ -390,6 +390,11 @@ class Handler(BaseHTTPRequestHandler):
                     status = 401
                 elif known.get('disabled'):
                     status = 403  # the secret's own database is disabled (contract s3)
+                elif known.get('state') == 'ignored':
+                    # an ignored database's secret: 410 whatever it announces, and
+                    # nothing opens. Ignore is final for that database and for
+                    # what is copied from it (contract s3, no spam chains)
+                    status = 'same'
                 elif known['fingerprint'] == fingerprint and body.get('reason') != 'conflict':
                     status = 'same'   # the secret's own database, unchanged
                     # (after a 409 the server already decided: always a copy)

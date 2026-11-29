@@ -73,6 +73,15 @@ def record_request(stats, code, total_ms, sql_queries, sql_time_ms):
     http['sql_time_ms'] += sql_time_ms
 
 
+def wants_sample(stats, fingerprint, now):
+    """Whether a new error sample of `fingerprint` is due (SAMPLE_EVERY)."""
+    try:
+        entry = stats['logs']['fingerprints'].get(fingerprint)
+    except (KeyError, TypeError, AttributeError):
+        return True
+    return entry is None or now - (entry.get('sample_at') or 0) >= SAMPLE_EVERY
+
+
 def record_log(stats, level, fingerprint, info, sample=None, now=None):
     """Count a log record. `sample` ({message, traceback, at}, or a callable
     returning it) is the latest occurrence of an error group; the cron sends it

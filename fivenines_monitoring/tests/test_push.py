@@ -160,6 +160,15 @@ class TestEnrollAndPush(FiveninesCase, TransactionCase):
         self.assertEqual((module.state, module.application), ('installed', True))
         self.assertIn(module, self.env['ir.module.module'].search([('application', '=', True)]))
 
+    def test_first_window_after_enrollment_is_ordered(self):
+        # Value: protects=the push right after an enrollment has window.start <= window.end and a non-negative duration (the baseline is taken after the enrollment's HTTP answer); fails_when=the run's start time is reused and the first window is inverted, moving last_ack_end backwards; why_new=Codex outside review (structured, P2); seam=none; no_claim=clock jumps
+        self.assertEqual(self.run_push()['result'], 'pushed')
+        window = self.last_payload()['window']
+        self.assertLessEqual(window['start'], window['end'], window)
+        self.assertTrue(window['baseline_reset'])
+        state = self.state_file()
+        self.assertEqual(state['last_ack_end'] >= window['start'], True)
+
     def test_key_is_used_once(self):
         # Value: protects=a key pasted in Settings is removed after a successful enrollment and the secret keeps the API that issued it; fails_when=the module keeps the organization key in the database; why_new=#7 (founder decision); seam=none; no_claim=odoo.conf keys (never written)
         self.assertEqual(self.run_push()['result'], 'pushed')
@@ -456,6 +465,37 @@ class TestErrors(FiveninesCase, TransactionCase):
         requests.post(self.stub.url + '/_stub/accept', json={'instance_id': second}, timeout=5)
         self.expire_backoff()
         self.assertEqual(self.run_push()['result'], 'pushed')
+
+    def test_the_key_leaves_the_settings_table_too(self):
+        # Value: protects=after the enrollment, no saved settings form keeps a copy of the organization key (res_config_settings stores it until Odoo vacuums it, and dumps and copies carry it); fails_when=only ir.config_parameter is cleared; why_new=Codex outside review (whole module, finding 14); seam=none; no_claim=the vacuum itself
+        settings = self.env['res.config.settings'].create({'fivenines_enrollment_key': self.key})
+        settings.execute()
+        self.env.cr.execute('SELECT count(*) FROM res_config_settings WHERE fivenines_enrollment_key = %s',
+                            [self.key])
+        self.assertGreaterEqual(self.env.cr.fetchone()[0], 1)
+        self.assertEqual(self.run_push()['result'], 'pushed')
+        self.assertIsNone(fm.icp_get(self.icp, fm.P_KEY))
+        self.env.cr.execute('SELECT count(*) FROM res_config_settings WHERE fivenines_enrollment_key IS NOT NULL')
+        self.assertEqual(self.env.cr.fetchone()[0], 0)
+
+    def test_a_worker_exiting_during_the_push_loses_nothing(self):
+        # Value: protects=a worker that flushes its last counters and exits while the cron collects has those last counters delivered before its file is deleted; fails_when=the cron reads the file, then sees the process dead and deletes a newer version it never sent; why_new=Codex outside review (whole module, finding 8); seam=process_alive patched to make the worker flush and exit at that moment; no_claim=real process timing
+        self.run_push()
+        pid, started = 4194010, 1000.0
+        self.fake_process_file(pid, started, requests_2xx=10)
+        real_alive = spool.process_alive
+
+        def worker_exits(p, start, *a, **kw):
+            if p == pid:
+                self.fake_process_file(pid, started, requests_2xx=15)  # its last flush
+                return False  # ... then it exits
+            return real_alive(p, start, *a, **kw)
+
+        with patch.object(spool, 'process_alive', worker_exits):
+            out = self.run_push()
+        self.assertEqual(out['result'], 'pushed', out)
+        self.assertEqual(self.last_payload()['http']['requests_by_status']['2xx'], 15, 'its last counters')
+        self.assertFalse(os.path.exists(os.path.join(self.spool_dir, spool.proc_filename(pid, started))))
 
     def test_5xx_backoff_and_nothing_lost(self):
         self.run_push()
@@ -1067,17 +1107,49 @@ class TestApproval(FiveninesCase, TransactionCase):
             'Content-Type': 'application/json'})
         self.assertEqual(r.status_code, 400)
 
-    def test_copy_of_an_ignored_original_still_announces_itself(self):
-        # Value: protects=Ignore holds the database it was given for, not its later copies: a copy of an ignored database announces itself and is proposed; fails_when=the hold ignores which copy it was recorded for; why_new=review pass 2 (testing, state-machines); seam=none; no_claim=server policy for copies of ignored databases
+    def test_copy_of_an_ignored_database_is_ignored_too(self):
+        # Value: protects=a copy of an ignored database announces itself once with the copied secret, gets 410 (Ignore covers the copies, no spam chain of proposals), then holds silently; Re-enroll with a key still takes the key path; fails_when=the server opens a proposal for an ignored secret, or the module keeps announcing after the 410; why_new=#13; seam=none; no_claim=the real server
         self.run_push()
-        requests.post(self.stub.url + '/_stub/ignore', json={'instance_id': fm.icp_get(self.icp, fm.P_INSTANCE)},
-                      timeout=5)
+        original = fm.icp_get(self.icp, fm.P_INSTANCE)
+        requests.post(self.stub.url + '/_stub/ignore', json={'instance_id': original}, timeout=5)
         self.expire_backoff()
         self.assertEqual(self.run_push()['result'], 'ignored')
+        instances = len(self.stub.state.instances)
         fm.icp_set(self.icp, 'database.uuid', 'copied-%s' % secrets.token_hex(4))
         n = len(self.stub_requests('enroll'))
-        self.assertEqual(self.run_push()['result'], 'pending')
-        self.assertEqual(len(self.stub_requests('enroll')), n + 1)
+        self.assertEqual(self.run_push()['result'], 'ignored')
+        self.assertEqual(len(self.stub_requests('enroll')), n + 1, 'announced once')
+        self.assertEqual(self.stub.state.requests[-1]['status'], 410)
+        self.assertEqual(len(self.stub.state.instances), instances, 'nothing opened')
+        for _i in range(3):
+            self.expire_backoff()
+            self.assertEqual(self.run_push()['result'], 'ignored')
+        self.assertEqual(len(self.stub_requests('enroll')), n + 1, 'then silent')
+        fm.icp_set(self.icp, fm.P_KEY, self.key)
+        out = self.run_push(trigger='manual', force=True, reenroll=True)
+        self.assertEqual(out['result'], 'pending', out)
+        record = self.stub.state.instances[fm.icp_get(self.icp, fm.P_INSTANCE)]
+        self.assertEqual((record['credential'], record['reason']), ('enrollment_key', 'manual'))
+
+    def test_stub_ignored_secret_gets_410_whatever_it_announces(self):
+        # Value: protects=the reference server answers 410 to any announcement made with an ignored database's secret (another copy, a conflict) and opens nothing; fails_when=a chain of copies of an ignored database keeps opening proposals; why_new=#13; seam=enroll bodies built from the module's; no_claim=the real server
+        self.run_push()
+        original = fm.icp_get(self.icp, fm.P_INSTANCE)
+        secret = fm.icp_get(self.icp, fm.P_SECRET)
+        requests.post(self.stub.url + '/_stub/ignore', json={'instance_id': original}, timeout=5)
+        body = json.loads(json.dumps(self.stub.state.enroll_bodies[-1]))
+        instances = len(self.stub.state.instances)
+        client = fn_client.Client(self.stub.url, 'test')
+        for reason, uuid_ in (('fingerprint_changed', 'another-copy'), ('conflict', None)):
+            announce = json.loads(json.dumps(body))
+            announce.update(credential='instance_secret', reason=reason, previous_instance_id=original,
+                            key_source=None)
+            if uuid_:
+                announce['instance']['fingerprint_components']['database_uuid'] = uuid_
+                announce['instance']['fingerprint'] = 'f' * 64
+            r = client.enroll(secret, announce)
+            self.assertEqual((r.status, r.data.get('code')), (410, 'ignored'), reason)
+        self.assertEqual(len(self.stub.state.instances), instances)
 
 
 @tagged('post_install', '-at_install', 'fivenines')

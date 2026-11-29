@@ -301,6 +301,18 @@ class FiveninesMonitor(models.AbstractModel):
         """
         if params.get(P_KEY):
             icp_set(self.env['ir.config_parameter'].sudo(), P_KEY, None)
+            # the settings form stores its own copy (res_config_settings is a
+            # table until Odoo vacuums it): clear those too, skipping a row
+            # another transaction holds (never wait from the cron)
+            self.env.cr.execute("""
+                UPDATE res_config_settings SET fivenines_enrollment_key = NULL
+                 WHERE id IN (SELECT id FROM res_config_settings
+                               WHERE fivenines_enrollment_key IS NOT NULL
+                               FOR UPDATE SKIP LOCKED)""")
+            if hasattr(self.env, 'invalidate_all'):
+                self.env.invalidate_all()
+            else:  # 16.0
+                self.env.cache.invalidate()
 
     @api.model
     def _fn_key_predates_enrollment(self, params):
@@ -573,8 +585,10 @@ class FiveninesMonitor(models.AbstractModel):
                 if outcome.get('result') == 'enroll_failed':
                     state['backoff_fingerprint'] = copy_key(components)  # this copy's own backoff
                 return outcome
+            # time.time(), not `now`: the enrollment's baseline was taken after
+            # its HTTP answer, and the first window must start before it ends
             return self._fn_after_enroll(api_client, directory, state, params, outcome,
-                                         components, digest, now)
+                                         components, digest, time.time())
 
         if not secret:
             if status.get('state') == 'revoked':  # a secret dropped by an older version
@@ -589,8 +603,10 @@ class FiveninesMonitor(models.AbstractModel):
                 if outcome.get('result') in ('no_key', 'enrollment_refused'):
                     self._fn_sweep(directory, state)
                 return outcome
+            # time.time(), not `now`: the enrollment's baseline was taken after
+            # its HTTP answer, and the first window must start before it ends
             return self._fn_after_enroll(api_client, directory, state, params, outcome,
-                                         components, digest, now)
+                                         components, digest, time.time())
 
         if params.get(P_KEY) and params.get(P_ENDPOINT) and (
                 status.get('state') not in KEY_NEEDED_STATES or self._fn_key_predates_enrollment(params)):
@@ -937,6 +953,11 @@ class FiveninesMonitor(models.AbstractModel):
         agg = stats.empty_stats()
         new_acked, delete, workers = {}, [], []
         for key, path, pid, start in spool.list_process_files(directory):
+            # alive or dead is decided BEFORE reading: a dead process's file is
+            # final, so the version read is the one deleted after delivery. Read
+            # first, a worker could flush once more and exit in between, and its
+            # last counters would be deleted unsent.
+            alive = spool.process_alive(pid, start)
             doc = spool.read_json(path)
             if not doc or not isinstance(doc.get('stats'), dict):
                 continue
@@ -946,7 +967,6 @@ class FiveninesMonitor(models.AbstractModel):
                 part = stats.delta(current, None)
             stats.merge_into(agg, part)
             started_at = doc.get('started_at', start)
-            alive = spool.process_alive(pid, started_at)
             # alive, however long idle: keep its baseline (the flusher only
             # rewrites a file that has new data; dropping the baseline of an
             # idle worker would resend its whole history on its next flush)

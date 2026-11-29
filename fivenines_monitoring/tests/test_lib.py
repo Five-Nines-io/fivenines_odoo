@@ -319,6 +319,11 @@ class TestCollector(BaseCase):
             '{"api_key": "sk_live_123456", "password": "hunter2"}': '{"api_key": "***", "password": "***"}',
             'jwt eyJhbGciOi.eyJzdWIiOi.sig123': 'jwt <jwt>',
             'key 0123456789abcdef0123456789abcdef01234567': 'key <hex>',
+            # quoted values are masked whole (Codex outside review: they leaked
+            # after their first word)
+            'password="correct horse battery staple" next': 'password="***" next',
+            "api_key: 'a;b c' next": "api_key: '***' next",
+            '{"password": "a\\"b c", "user": "x"}': '{"password": "***", "user": "x"}',
         }
         for text, expected in cases.items():
             self.assertEqual(m(text), expected)
@@ -354,6 +359,65 @@ class TestCollector(BaseCase):
         self.assertIn('bad \ufffd name x', texts)
         self.assertIn('cannot open /srv/\ufffd.csv', texts)
         self.assertTrue(any(t.endswith('OSError: \ufffd') for t in texts))
+
+    def test_concurrent_flushes_never_write_an_older_snapshot_last(self):
+        # Value: protects=two flushes at once (flusher thread, cron) cannot finish in the wrong order: the file on disk always holds the latest counters; fails_when=a slow earlier write lands after a later one, the counters go backwards and the cron sends that process's history twice; why_new=Codex outside review (whole module, finding 7); seam=the first write is slowed down; no_claim=two processes (each has its own file)
+        _Thread.run('db_a', lambda: self.handler.emit(_request_record(200)))
+        real_write = spool.write_json_atomic
+        first = threading.Event()
+
+        def slow_write(path, doc):
+            if not first.is_set():
+                first.set()
+                time.sleep(0.5)
+            real_write(path, doc)
+
+        with patch.object(spool, 'write_json_atomic', slow_write):
+            earlier = threading.Thread(target=self.collector.flush, args=('db_a',))
+            earlier.start()
+            first.wait(5)
+            _Thread.run('db_a', lambda: self.handler.emit(_request_record(200)))  # count 2
+            self.collector.flush('db_a')
+            earlier.join(5)
+        (path,) = [p for _k, p, _pid, _s in spool.list_process_files(self.dir)]
+        self.assertEqual(spool.read_json(path)['stats']['http']['status']['2xx'], 2)
+
+    def test_an_argument_that_logs_does_not_deadlock_logging(self):
+        # Value: protects=an error whose argument's __str__ logs (re-entering the handler while the sample is built) neither deadlocks the collector lock nor the logging pipeline, and the outer error is still counted; fails_when=the sample is built under the collector lock again, or nested records re-enter the collector; why_new=Codex outside review (whole module, finding 4); seam=a child process with a hard timeout (a deadlocked thread would otherwise hang this test run at exit, in logging.shutdown); no_claim=Odoo's own handlers
+        import subprocess
+        import sys
+        child = r"""
+import importlib.util, json, logging, sys, threading, types
+lib = sys.argv[1]
+pkg = types.ModuleType('fnlib'); pkg.__path__ = [lib]; sys.modules['fnlib'] = pkg
+for name in ('spool', 'stats', 'collector'):
+    spec = importlib.util.spec_from_file_location('fnlib.' + name, '%s/%s.py' % (lib, name))
+    mod = importlib.util.module_from_spec(spec); sys.modules['fnlib.' + name] = mod; spec.loader.exec_module(mod)
+collector = sys.modules['fnlib.collector']
+c = collector.Collector(); h = collector.FiveninesHandler(c); c.register_db('db_a', sys.argv[2])
+nested = logging.getLogger('fivenines.test.reentrant'); nested.propagate = False; nested.addHandler(h)
+class Noisy:
+    def __str__(self):
+        nested.error('logged while being formatted')
+        return 'noisy'
+def target():
+    threading.current_thread().dbname = 'db_a'
+    h.handle(logging.LogRecord('odoo.x', logging.ERROR, 'x.py', 9, 'boom %s', (Noisy(),), None))
+t = threading.Thread(target=target); t.start(); t.join()
+snap = c.snapshot('db_a')
+(entry,) = snap['logs']['fingerprints'].values()
+print(json.dumps({'errors': snap['logs']['levels']['ERROR'], 'message': entry['last_message']}))
+"""
+        lib = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'lib')
+        try:
+            out = subprocess.run([sys.executable, '-I', '-c', child, lib, self.dir], capture_output=True,
+                                 text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail('logging deadlocked')
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        result = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(result, {'errors': 1, 'message': 'boom noisy'},
+                         'the outer error counted, the nested one skipped')
 
     def test_cut_never_separates_a_secret_from_its_name(self):
         # Value: protects=a traceback cut at 8000 chars from the end never leaves a credential's value bare because the cut dropped its name; fails_when=masking runs after the cut again; why_new=review of revision 2 (security, adversarial: verified leak); seam=none; no_claim=every credential shape
@@ -628,6 +692,14 @@ class TestClient(BaseCase):
         self.assertEqual(fn_client.classify(402, None).kind, fn_client.PAYMENT_REQUIRED)
         for status in (400, 413):
             self.assertEqual(fn_client.classify(status, None).kind, fn_client.REJECTED)
+
+    def test_request_errors_never_carry_the_credential(self):
+        # Value: protects=a credential that is not a valid header value (a key pasted with a newline) never reaches Result.message, which is logged and stored; fails_when=requests' InvalidHeader text (it quotes the header) is copied as is; why_new=Codex outside review (structured, P2); seam=none; no_claim=other HTTP libraries
+        token = 'secretvalue\nsecondline'
+        r = fn_client.Client('http://127.0.0.1:9', 'test').push(token, {'kind': 'metrics'})
+        self.assertNotIn('secretvalue', r.message or '')
+        self.assertNotIn('secondline', r.message or '')
+        self.assertEqual(fn_client._scrub("value: 'Bearer a\\nb'", 'a\nb'), "value: 'Bearer ***'")
 
     def test_classify_pending_and_ignored(self):
         # Value: protects=pending needs the contract's marker and its retry_after is bounded (junk and inf included); a 410 is final only with code "ignored", and a bare 202 is not an acknowledgement; fails_when=a CDN's 410 or a proxy's 202 puts every database in a final or data-dropping state, or retry_after=inf crashes the run; why_new=review of revision 2 (red team, adversarial, testing); seam=none; no_claim=real proxies
