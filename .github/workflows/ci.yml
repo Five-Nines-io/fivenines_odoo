@@ -30,6 +30,8 @@ jobs:
       - name: XML well-formed
         run: |
           for f in $(git ls-files '*.xml'); do python -c "import sys, xml.dom.minidom as m; m.parse(sys.argv[1])" "$f"; done
+      - name: install.sh regression tests (no Odoo needed)
+        run: tools/test_install.sh
       - name: JSON schemas parse
         run: for f in fivenines_monitoring/tests/schemas/*.json; do python -m json.tool "$f" > /dev/null; done
       - name: No em dash (U+2014)
