@@ -100,6 +100,45 @@ jobs:
           name: odoo-${{ matrix.odoo }}-log
           path: odoo.log
 
+  # install.sh (the one-command installer attached to each release) against the
+  # official Odoo Debian/Ubuntu package of each serie, as on a customer server.
+  install-script:
+    name: install.sh (Odoo ${{ matrix.odoo }} package)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {odoo: "16.0", image: "ubuntu:jammy"}
+          - {odoo: "17.0", image: "debian:bookworm"}
+          - {odoo: "18.0", image: "ubuntu:noble"}
+          - {odoo: "19.0", image: "ubuntu:noble"}
+          - {odoo: "20.0", image: "ubuntu:noble"}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U odoo" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck tools/*.sh
+      - name: Build the release files
+        run: |
+          tools/build_zip.sh HEAD dist
+          cp tools/install.sh dist/install.sh
+          (cd dist && sha256sum install.sh >> SHA256SUMS)
+      - name: install.sh against the official package
+        run: |
+          docker run --rm --network host -v "$PWD:/src:ro" -v "$PWD/dist:/dist:ro" \
+            ${{ matrix.image }} bash /src/tools/check_install_debian.sh ${{ matrix.odoo }}
+
   # Publishes the module to the 16.0-20.0 branches the Odoo Apps Store reads
   # (it indexes one branch per serie), changing only the version in
   # __manifest__.py (x.y -> <serie>.x.y). Self-hosted installs use the release
