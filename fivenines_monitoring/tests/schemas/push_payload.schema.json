@@ -699,7 +699,7 @@
         },
         "jobs": {
           "type": "array",
-          "maxItems": 50,
+          "maxItems": 300,
           "items": {
             "type": "object",
             "required": [
@@ -727,11 +727,13 @@
               "state": {
                 "type": "string",
                 "enum": [
+                  "ok",
                   "late",
                   "stuck",
                   "running",
                   "failing"
-                ]
+                ],
+                "description": "ok: nothing to look at (1.2+). late also when the running probe failed (running null)."
               },
               "nextcall": {
                 "type": [
@@ -785,7 +787,12 @@
                 "description": "Unix time, seconds (float), null = unknown"
               }
             }
-          }
+          },
+          "description": "Every active scheduled action except the module's own push job (1.2+, with jobs_complete true), attention jobs first (stuck, late, failing, running, then ok by next run), at most 300. Modules 1.0 and 1.1 send only the attention jobs (at most 50) and no jobs_complete."
+        },
+        "jobs_complete": {
+          "type": "boolean",
+          "description": "true: jobs is every active scheduled action (up to the cap, see jobs_truncated), not the attention subset. Absent from modules 1.0 and 1.1."
         },
         "jobs_truncated": {
           "type": "boolean"

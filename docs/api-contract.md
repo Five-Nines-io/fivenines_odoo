@@ -389,8 +389,11 @@ Read with Odoo's own cursor (no extra connection), excluding the module's own jo
 | `stuck_count` | Running and overdue by more than `stuck_threshold_seconds` (1800). |
 | `failing_count` | Jobs with `failure_count > 0`. `null` on Odoo 16 and 17 (the field exists from Odoo 18, saas-17.3). |
 | `failure_fields_available` | Whether `failure_count` / `first_failure_date` exist. |
-| `jobs` | Up to 50 jobs that are late, stuck, running or failing: `{id, name, state, nextcall, lastcall, lateness_seconds, interval, priority, running, failure_count, first_failure_at}`. `state` is one of `late`, `stuck`, `running`, `failing`. |
-| `jobs_truncated` | More than 50. |
+| `jobs` | **Every active scheduled action** except the module's own push job (module 1.2+): `{id, name, state, nextcall, lastcall, lateness_seconds, interval, priority, running, failure_count, first_failure_at}`, at most 300. The attention jobs come first (`stuck`, `late`, `failing`, `running`, the most overdue first), then the `ok` ones by next run, so a truncation never hides a problem. |
+| `jobs[].state` | `ok` (nothing to look at), `late` (overdue and not running; also when the running probe failed, then `running` is `null`), `stuck`, `running`, `failing` (`failure_count > 0`, not late, stuck nor running). |
+| `jobs[].failure_count`, `first_failure_at` | Odoo 18+; `null` before. |
+| `jobs_complete` | `true` (module 1.2+): `jobs` is the full set of active scheduled actions, up to the cap. Modules 1.0 and 1.1 send only the attention jobs (late, stuck, running, failing; at most 50) and no `jobs_complete`: when it is absent, read `jobs` as that subset (no `ok` state), and the counts above as the only view of the healthy ones. |
+| `jobs_truncated` | More than 300 active jobs (more than 50 attention jobs before 1.2): the list was cut after the attention jobs. |
 
 ### `database`
 
@@ -672,3 +675,9 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
   U+FFFD, 400 otherwise); `/enroll` answers 409 to an accepted copy announcing itself again and
   401/403 when the secret's own database is revoked/disabled; a heartbeat from other copy
   components is answered 200 but not recorded.
+- **v1, revision 3** (module 1.2, fivenines_odoo #16; additive, `schema_version` stays `1`):
+  `crons.jobs` carries every active scheduled action (the module's own job excluded) with its
+  state, `ok` added, attention jobs first, at most 300; `crons.jobs_complete: true` says it is the
+  full set (absent from modules 1.0 and 1.1, which send the attention subset). Canonical example
+  changed: `push_full.json` (`crons.jobs` holds the two scheduled actions of a fresh database,
+  `jobs_complete` added).
