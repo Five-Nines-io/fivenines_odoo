@@ -22,22 +22,51 @@ Design and open questions: issue #1. The wire format is in [docs/api-contract.md
 
 ## Install
 
-### Self-hosted (Debian/Ubuntu package, Docker, source)
+### Self-hosted, official Debian/Ubuntu package: one command
+
+On a server running Odoo from the official package (`/etc/odoo/odoo.conf`, service `odoo`):
+
+```sh
+curl -fsSL https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/install.sh | sudo bash
+```
+
+It downloads the latest release zip (checked against the release's `SHA256SUMS`), puts the module
+in `/opt/odoo-addons` (replacing an older copy), adds `/opt/odoo-addons` to `addons_path` if it
+is missing (after a backup of `odoo.conf`, next to it), and checks that the Odoo service user can
+read it. It **never restarts Odoo**: it prints the restart command and the steps to do in Odoo:
+
+1. `sudo systemctl restart odoo`, when it suits you.
+2. In Odoo, as an administrator: activate the developer mode (Settings, at the bottom, or `?debug=1`
+   in the URL); Apps > Update Apps List; search "Fivenines" and Activate (the module is listed under
+   the default "Apps" filter since 1.1).
+3. Settings > Fivenines Monitoring: paste the enrollment key, Save. The first run (within a minute)
+   enrolls the instance. "Send now" pushes immediately. The key is used once: after the enrollment
+   it is deleted from the database, and the instance keeps only its own secret.
+4. If your organization approves new databases, the settings screen says "Waiting for approval in
+   Fivenines as <name>" until someone clicks Monitor (or Ignore) in Fivenines.
+
+Add `-s -- --dry-run` after `bash` to see what it would do without changing anything. On an
+official Docker container it tells you which host directory is mounted on `/mnt/extra-addons` and
+changes nothing; on any other installation it stops with instructions and changes nothing.
+Details and options: [docs/install.md](docs/install.md).
+
+### Self-hosted, by hand (Docker, source, other packaging)
 
 One zip serves every Odoo version, 16 to 20:
 [fivenines_monitoring.zip](https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/fivenines_monitoring.zip)
-(the latest release; each release also carries `fivenines_monitoring-<version>.zip` and `SHA256SUMS`).
+(the latest release; each release also carries `fivenines_monitoring-<version>.zip`, `install.sh`
+and `SHA256SUMS`).
 
-1. Unpack the zip into an addons directory (it holds one `fivenines_monitoring/` directory) and
-   add that directory to `addons_path` in the Odoo config file (e.g. `/etc/odoo/odoo.conf`).
-   For example: `sudo mkdir -p /opt/odoo-addons && sudo python3 -m zipfile -e
-   fivenines_monitoring.zip /opt/odoo-addons`, then `addons_path = ...,/opt/odoo-addons`.
-2. Restart Odoo, then Apps > Update Apps List > search "Fivenines Monitoring" > Activate.
-3. Settings > Fivenines Monitoring: paste the enrollment key, Save. The first run (within a
-   minute) enrolls the instance. "Send now" pushes immediately. The key is used once: after the
-   enrollment it is deleted from the database, and the instance keeps only its own secret.
-4. If your organization approves new databases, the settings screen says "Waiting for approval
-   in Fivenines as <name>" until someone clicks Monitor (or Ignore) in Fivenines.
+1. Unpack the zip into an addons directory (it holds one `fivenines_monitoring/` directory) and make
+   sure that directory is in `addons_path` in the Odoo configuration file. For example:
+   `sudo mkdir -p /opt/odoo-addons && sudo python3 -m zipfile -e fivenines_monitoring.zip
+   /opt/odoo-addons`, then `addons_path = <your current value>,/opt/odoo-addons`. With the official
+   Docker image, use the host directory mounted on `/mnt/extra-addons`.
+2. Restart Odoo, then steps 2 to 4 above.
+
+Why not Odoo's "Import Module" button (Apps > Import Module)? It comes from `base_import_module`,
+which only imports data modules (views, data, translations): it refuses any module that has Python
+code, and this module is mostly Python (the collector, the scheduled push).
 
 ### Odoo.sh
 
@@ -46,7 +75,7 @@ same tree works on every Odoo version, so the tag does not depend on your branch
 
 ```sh
 git submodule add https://github.com/Five-Nines-io/fivenines_odoo.git fivenines_odoo
-git -C fivenines_odoo checkout v1.0        # the latest release tag
+git -C fivenines_odoo checkout v1.0        # the latest release tag (see the Releases page)
 git add .gitmodules fivenines_odoo && git commit -m "Add Fivenines Monitoring" && git push
 ```
 
@@ -56,9 +85,11 @@ tag in the submodule, commit and push; Odoo.sh updates the module. See "Odoo.sh 
 
 ### Upgrading
 
-Replace the `fivenines_monitoring` directory with the one from the newer zip (or move the
-submodule to the newer tag), then upgrade the module: Apps > Fivenines Monitoring > Upgrade, or
-`odoo-bin -u fivenines_monitoring -d <database> --stop-after-init`.
+On the official package, run the same `install.sh` command again: it replaces the module files and
+prints the next steps. Otherwise replace the `fivenines_monitoring` directory with the one from the
+newer zip (or move the Odoo.sh submodule to the newer tag). Then restart Odoo and upgrade the module
+in each database: in developer mode, Apps > Fivenines Monitoring > Upgrade, or
+`odoo-bin -u fivenines_monitoring -d <database> --stop-after-init` while the service is stopped.
 
 ## Configuration
 
