@@ -51,6 +51,12 @@ class ResConfigSettings(models.TransientModel):
         # stored inverted: a False boolean parameter cannot be stored on 16-19
         icp_set(self.env['ir.config_parameter'].sudo(), P_MESSAGES_OFF,
                 None if self.fivenines_send_error_messages else 'True')
+        if self.fivenines_enrollment_key:
+            monitor = self.env['fivenines.monitor']
+            if monitor._fn_status()['status'] == 'revoked':
+                # a key saved on a database Fivenines no longer knows connects it
+                # again at once (a Re-enroll, #20), not at the next minute
+                monitor._fn_run(trigger='settings')
 
     @api.depends('fivenines_enrollment_key', 'fivenines_paused')
     def _compute_fivenines_status(self):
@@ -79,7 +85,8 @@ class ResConfigSettings(models.TransientModel):
             state = _('This database is a copy, and the secret it carries was revoked: paste an '
                       'enrollment key to enroll it.')
         elif status['status'] == 'revoked':
-            state = _('Refused by Fivenines (revoked?): retried once a day; click "Re-enroll" to start over')
+            state = _('Fivenines no longer knows this database (revoked or deleted there). Paste a key '
+                      'and Save to connect it again.')
         elif status['status'] == 'enrollment_refused':
             state = _('Enrollment key refused by Fivenines')
         elif status['enrolled']:
@@ -121,8 +128,8 @@ class ResConfigSettings(models.TransientModel):
             'no_key': (_('No enrollment key: paste one first.'), 'warning'),
             'paused': (_('Monitoring is paused.'), 'warning'),
             'busy': (_('A push is already running, try again in a few seconds.'), 'warning'),
-            'revoked': (_('Fivenines refused this database\'s secret (revoked?): it is retried once '
-                          'a day; click "Re-enroll" to start over.'), 'danger'),
+            'revoked': (_('Fivenines no longer knows this database (revoked or deleted there). Paste a '
+                          'key and Save to connect it again.'), 'danger'),
             'pending': (_('Waiting for approval in Fivenines as "%s".') % (
                 outcome.get('name') or _('this database')), 'warning'),
             'ignored': (_('Ignored in Fivenines: nothing is sent from this database.'), 'warning'),

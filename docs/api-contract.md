@@ -614,6 +614,14 @@ unless the Odoo processes die AND their spool files are wiped before the next su
 | `<tmp>/fivenines-<uid>/<db>-<hash8>/<pid>-<start>.json` | Cumulative counters of one Odoo process, flushed every 10 s and at exit (atomic rename). |
 | same dir, `state.json` | Acknowledged baselines, `stream` and `seq`, backoff, a pending enrollment reason, a pending `fingerprint_change`, `paused_since` and `last_heartbeat_at` while paused, last result. `state.lock` serializes pushes (flock). |
 
+Uninstalling the module (module 1.3+) removes every `fivenines.*` parameter (the secret,
+instance id, fingerprint, status, endpoint, a key pasted in Settings, the switches), the Settings
+form's stored copies of the key and this host's `state.json`: a reinstall starts clean, with a
+first enrollment. Before 1.3 they stayed, and a reinstalled module pushed with the old secret.
+A key saved in Settings on a `revoked` database (one Fivenines no longer knows, revoked or deleted
+there) re-enrolls it at once (`reason: manual`); a key refused in turn is remembered as refused
+until it changes.
+
 `<hash8>` = sha1 of `db_host:db_port:dbname`, so two Odoo servers on one machine with the same
 database name do not mix. `<pid>-<start>` keeps a dead process's last counters from being
 overwritten by a new process that got the same pid (common in containers). A file is deleted
@@ -689,3 +697,6 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
   `jobs_complete` added). Also (fivenines_odoo #13): an ignored database's secret gets `410`
   on `/enroll` whatever it announces, and nothing opens; a copy of an ignored database then
   holds as ignored.
+- **v1, revision 4** (module 1.3, fivenines_odoo #20; no wire change): uninstalling wipes the
+  module's parameters, its stored key and the host's `state.json` (section 8); a key saved on a
+  `revoked` database re-enrolls (`manual`).

@@ -495,6 +495,16 @@ class FiveninesMonitor(models.AbstractModel):
             if params.get(P_SECRET):
                 state.update(self._fn_fresh_baseline(directory, now))
         key, key_source = self._fn_enrollment_key(params)
+        if not reenroll and key and key_source == 'settings':
+            current = json.loads(params[P_STATUS]) if params.get(P_STATUS) else {}
+            if current.get('state') == 'revoked' and not self._fn_key_predates_enrollment(params):
+                # An administrator saved a key on a database Fivenines no longer
+                # knows (revoked or deleted there): that is a Re-enroll (#20).
+                # Not a key left by an enrollment whose deletion rolled back (it
+                # predates the enrollment): that would undo a revocation by
+                # itself. A key refused in turn is held as enrollment_refused
+                # until it changes, so this never loops.
+                reenroll = True
         if reenroll:
             # Administrator asked to start over: this needs an enrollment key
             # (the old secret may be revoked or ignored). Without one, forget

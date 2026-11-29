@@ -87,6 +87,11 @@ jobs:
           # at least one test must have run ("of 0 tests" is how a bad tag passes)
           grep -E "odoo.tests.result: 0 failed, 0 error\(s\) of [1-9][0-9]* tests" odoo.log
           if grep -E " (ERROR|CRITICAL) fivenines_ci " odoo.log; then echo "errors logged"; exit 1; fi
+      - name: A real uninstall wipes the module's parameters, a reinstall starts clean
+        run: |
+          tools/check_uninstall.sh docker run --rm -i --network host -e HOST=127.0.0.1 -e USER=odoo \
+            -e PASSWORD=odoo -v "${{ github.workspace }}:/mnt/extra-addons:ro" odoo:${{ matrix.odoo }} -- \
+            shell -d fivenines_ci --addons-path=/mnt/extra-addons --no-http
       - name: The release zip installs and upgrades on this serie
         run: |
           out=$(mktemp -d)
