@@ -142,7 +142,35 @@
     "failure_fields_available": true,
     "late_threshold_seconds": 300,
     "stuck_threshold_seconds": 1800,
-    "jobs": [],
+    "jobs": [
+      {
+        "id": 1,
+        "name": "Base: Auto-vacuum internal data",
+        "state": "ok",
+        "nextcall": 1764243597.0,
+        "lastcall": null,
+        "lateness_seconds": 3.0,
+        "interval": "1 days",
+        "priority": 3,
+        "running": false,
+        "failure_count": 0,
+        "first_failure_at": null
+      },
+      {
+        "id": 2,
+        "name": "Base: Portal Users Deletion",
+        "state": "ok",
+        "nextcall": 1764243597.0,
+        "lastcall": null,
+        "lateness_seconds": 3.0,
+        "interval": "1 days",
+        "priority": 8,
+        "running": false,
+        "failure_count": 0,
+        "first_failure_at": null
+      }
+    ],
+    "jobs_complete": true,
     "jobs_truncated": false
   },
   "database": {

@@ -54,7 +54,10 @@ MAX_URLS = 50
 
 LATE_THRESHOLD = 300    # a due cron not picked up for 5 min is late
 STUCK_THRESHOLD = 1800  # a cron still running 30 min after its due time is stuck
-MAX_CRON_ITEMS = 50
+# every active scheduled action is sent (1.2+), attention jobs first; the cap only
+# guards against an absurd number (jobs_truncated says so)
+MAX_CRON_JOBS = 300
+CRON_STATE_ORDER = {'stuck': 0, 'late': 1, 'failing': 2, 'running': 3, 'ok': 4}
 HOLD_LONG = 3600        # 402 / 403: try again in an hour
 RETRY_REVOKED = 86400   # 401: try again once a day (heals a server-side mistake)
 HEARTBEAT_EVERY = 900   # paused: one heartbeat every 15 minutes (contract s4)
@@ -1054,28 +1057,31 @@ class FiveninesMonitor(models.AbstractModel):
                 counts['overdue'] += 1
                 if is_running is True:
                     state = 'stuck' if lateness > STUCK_THRESHOLD else 'running'
-                elif is_running is False:
+                else:
+                    # not running, or unknown when the probe failed (running null)
                     state = 'late'
             elif is_running:
                 state = 'running'
             if state:
                 counts[state] += 1
-            if state or failing:
-                jobs.append({
-                    'id': r['id'],
-                    'name': (r['cron_name'] or '')[:200],
-                    'state': state or 'failing',
-                    'nextcall': _epoch(r['nextcall']),
-                    'lastcall': _epoch(r['lastcall']),
-                    'lateness_seconds': round(max(0.0, lateness), 1),
-                    'interval': '%s %s' % (r['interval_number'], r['interval_type']),
-                    'priority': r['priority'],
-                    'running': is_running,
-                    'failure_count': r.get('failure_count') if has_failures else None,
-                    'first_failure_at': _epoch(r.get('first_failure_date')) if has_failures else None,
-                })
-        order = {'stuck': 0, 'late': 1, 'failing': 2, 'running': 3}
-        jobs.sort(key=lambda j: (order.get(j['state'], 9), -j['lateness_seconds']))
+            # every job is listed (1.2+), with its state: ok when nothing to look at
+            jobs.append({
+                'id': r['id'],
+                'name': (r['cron_name'] or '')[:200],
+                'state': state or ('failing' if failing else 'ok'),
+                'nextcall': _epoch(r['nextcall']),
+                'lastcall': _epoch(r['lastcall']),
+                'lateness_seconds': round(max(0.0, lateness), 1),
+                'interval': '%s %s' % (r['interval_number'], r['interval_type']),
+                'priority': r['priority'],
+                'running': is_running,
+                'failure_count': r.get('failure_count') if has_failures else None,
+                'first_failure_at': _epoch(r.get('first_failure_date')) if has_failures else None,
+            })
+        # attention jobs first (the most urgent first), then the healthy ones by
+        # next run: a truncation never hides a problem
+        jobs.sort(key=lambda j: (CRON_STATE_ORDER[j['state']], -j['lateness_seconds'],
+                                 j['nextcall'] is None, j['nextcall'] or 0, j['id']))
         probe_ok = running is not None
         return {
             'active_count': len(rows) - (1 if own_id and any(r['id'] == own_id for r in rows) else 0),
@@ -1088,8 +1094,9 @@ class FiveninesMonitor(models.AbstractModel):
             'failure_fields_available': has_failures,
             'late_threshold_seconds': LATE_THRESHOLD,
             'stuck_threshold_seconds': STUCK_THRESHOLD,
-            'jobs': jobs[:MAX_CRON_ITEMS],
-            'jobs_truncated': len(jobs) > MAX_CRON_ITEMS,
+            'jobs': jobs[:MAX_CRON_JOBS],
+            'jobs_complete': True,  # every active job (up to the cap), not the attention subset
+            'jobs_truncated': len(jobs) > MAX_CRON_JOBS,
         }
 
     @api.model

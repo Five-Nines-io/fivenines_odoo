@@ -12,7 +12,8 @@ Nothing to open on the firewall, no agent to run.
   exception type and origin), with the latest message and traceback of each group. Messages
   and tracebacks can contain business data (a partner name, an order reference); turn them off
   with "Send error messages" in Settings. Credentials are masked in them either way.
-- **Scheduled actions**: late, stuck, running and (Odoo 18+) failing crons.
+- **Scheduled actions**: every active scheduled action with its state (ok, late, stuck, running
+  and, Odoo 18+, failing), the ones to look at first.
 - **Database**: size, connections by state, longest transaction, server connection usage.
 - **System**: CPU, memory, disk, Odoo processes, with the real container limits from cgroup
   v1/v2 when there are some.

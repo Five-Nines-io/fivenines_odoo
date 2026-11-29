@@ -1257,6 +1257,52 @@ class TestCrons(FiveninesCase, TransactionCase):
         self.assertIsNone(b['late_count'])
         self.assertIsNone(b['running_count'])
         self.assertGreaterEqual(b['overdue_count'], 2)
+        # 1.2: still listed when the probe failed: late, running unknown
+        listed = {j['id']: j for j in b['jobs']}
+        self.assertEqual((listed[running.id]['state'], listed[running.id]['running']), ('late', None))
+
+    def test_every_scheduled_action_is_listed_with_its_state(self):
+        # Value: protects=crons.jobs carries every active scheduled action (own push job excluded) with its state, ok included, attention jobs first, flagged complete; fails_when=the module sends only the attention subset again, or orders healthy jobs before problems; why_new=#16 (founder's production QA); seam=none; no_claim=the server's table
+        Cron = self.env['ir.cron'].sudo()
+
+        def job(name, minutes_late):
+            return Cron.create({
+                'name': name, 'model_id': self.env.ref('base.model_res_partner').id,
+                'state': 'code', 'code': 'pass', 'interval_number': 1, 'interval_type': 'days',
+                'nextcall': fields.Datetime.now() - timedelta(minutes=minutes_late)})
+
+        healthy, late = job('fivenines test healthy', -60), job('fivenines test late', 20)
+        own = self.env.ref('fivenines_monitoring.ir_cron_fivenines_push')
+        b = self.monitor._fn_collect_crons()
+        active = set(Cron.search([('active', '=', True)]).ids) - {own.id}
+        self.assertEqual({j['id'] for j in b['jobs']}, active, 'every active job but our own')
+        self.assertEqual(len(b['jobs']), b['active_count'])
+        self.assertIs(b['jobs_complete'], True)
+        self.assertIs(b['jobs_truncated'], False)
+        states = {j['id']: j['state'] for j in b['jobs']}
+        self.assertEqual((states[healthy.id], states[late.id]), ('ok', 'late'))
+        self.assertTrue(set(states.values()) <= {'ok', 'late', 'stuck', 'running', 'failing'})
+        order = [fm.CRON_STATE_ORDER[j['state']] for j in b['jobs']]
+        self.assertEqual(order, sorted(order), 'attention jobs first')
+        ok = [j for j in b['jobs'] if j['state'] == 'ok']
+        self.assertEqual([j['nextcall'] for j in ok], sorted(j['nextcall'] for j in ok), 'ok jobs by next run')
+
+    def test_a_truncated_cron_list_keeps_the_problems(self):
+        # Value: protects=past the cap, the healthy jobs are cut, never the attention ones, and jobs_truncated says so; fails_when=a cut list hides a late job; why_new=#16; seam=a cap of 2 instead of 300; no_claim=databases with 300+ jobs
+        Cron = self.env['ir.cron'].sudo()
+        for i in range(3):
+            Cron.create({'name': 'fivenines test ok %d' % i, 'model_id': self.env.ref('base.model_res_partner').id,
+                         'state': 'code', 'code': 'pass', 'interval_number': 1, 'interval_type': 'days',
+                         'nextcall': fields.Datetime.now() + timedelta(hours=1)})
+        late = Cron.create({'name': 'fivenines test late', 'model_id': self.env.ref('base.model_res_partner').id,
+                            'state': 'code', 'code': 'pass', 'interval_number': 1, 'interval_type': 'days',
+                            'nextcall': fields.Datetime.now() - timedelta(minutes=30)})
+        with patch.object(fm, 'MAX_CRON_JOBS', 2):
+            b = self.monitor._fn_collect_crons()
+        self.assertEqual(len(b['jobs']), 2)
+        self.assertIs(b['jobs_truncated'], True)
+        self.assertEqual(b['jobs'][0]['id'], late.id)
+        self.assertEqual(b['jobs'][0]['state'], 'late')
 
     def test_database_block(self):
         block = self.monitor._fn_collect_database()
