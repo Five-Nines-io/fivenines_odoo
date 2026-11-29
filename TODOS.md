@@ -123,6 +123,28 @@ The takeover through rule 1 is closed (lead decision): a URL change is adopted o
 **Priority:** P3
 **Depends on:** None
 
+### Codex outside review of the whole module (2026-11-29): not fixed
+
+**What:** Findings of the Codex adversarial and structured passes (against the first commit) left for later; the blocking ones were fixed in the same PR.
+- `lib/client.py`: `timeout=10` is per read, not a total deadline, and the response body is not bounded: a trickling or huge answer holds the cron and the spool lock.
+- Spool: dead-process files are kept through every retryable failure; a long outage with worker churn has no quota (each file can hold ~1 MB of error samples).
+- Lost acknowledgement: a retried `(stream_id, seq)` is rebuilt with more counters; a server that drops a duplicate's counters (allowed by the contract) loses the difference, and the stub does not dedup. Needs an immutable outstanding payload or a counter-replacement rule in the contract.
+- Enrollment has no idempotency key: a lost answer creates another instance on retry.
+- Baselines (enrollment, unpause) read other workers' files, which lag up to 10 s: a few counts from before the baseline can be sent after it.
+- SQL collectors have no `statement_timeout` / `lock_timeout`.
+- `install.sh`: the module swap is not atomic when `/opt/odoo-addons` is its own mount, and concurrent runs are not locked (a failed move now restores the previous copy).
+- `lib/system.py`: limits imposed by an ancestor cgroup (a systemd slice) are not read.
+- Uninstalling unregisters the database only in the process that runs it; other workers keep collecting until they restart.
+- Masking: an unquoted value stops at `;` (`password=abc;rest` keeps `rest`), a deny-list limit.
+
+**Why:** Each is real but outside the intended case or needs a design decision (contract).
+
+**Context:** PR "Codex outside review findings; an ignored secret gets 410 (#13)".
+
+**Effort:** S to M each
+**Priority:** P2 (deadline, spool quota, lost ack), P3 (the rest)
+**Depends on:** the server for the lost-ack and enrollment-idempotency items
+
 ## Module: settings UX
 
 ### Notification and status wording
