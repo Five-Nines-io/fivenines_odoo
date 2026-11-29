@@ -809,18 +809,67 @@ class TestFingerprint(FiveninesCase, TransactionCase):
             self.assertEqual((record['state'], record['copy_of']),
                              ('pending' if code == 202 else 'monitored', copy_of), reason)
 
-    def test_key_pasted_after_enrollment_is_kept_until_used(self):
-        # Value: protects=a key pasted to Re-enroll a revoked database survives a Send now (only the key an enrollment already used is dropped); fails_when=Send now erases the new key and Re-enroll answers no_key; why_new=review of revision 2 (testing, adversarial); seam=enrolled_at moved back (one test transaction); no_claim=a real rollback
+    def test_key_saved_on_a_revoked_database_re_enrolls_once(self):
+        # Value: protects=a key pasted and saved in Settings on a database Fivenines no longer knows (revoked or deleted there) connects it again at once, as a Re-enroll (manual), exactly once, and is used once; fails_when=only the Re-enroll button works (the founder's QA: "la cle n'est pas acceptee"); why_new=#20; seam=enrolled_at moved back (one test transaction); no_claim=the screen refresh
+        self.run_push()
+        first = fm.icp_get(self.icp, fm.P_INSTANCE)
+        requests.post(self.stub.url + '/_stub/revoke', timeout=5, json={'instance_id': first})
+        self.assertEqual(self.run_push()['result'], 'revoked')
+        settings = self.env['res.config.settings'].create({})
+        self.assertIn('Fivenines no longer knows this database', settings.fivenines_state)
+        fm.icp_set(self.icp, fm.P_ENROLLED_AT, str(int(time.time()) - 2 * 86400))  # enrolled days ago
+        enrolls = len(self.stub_requests('enroll'))
+        self.env['res.config.settings'].create({'fivenines_enrollment_key': self.key}).execute()  # Save
+        self.assertEqual(len(self.stub_requests('enroll')), enrolls + 1, 'enrolled at once, on Save')
+        second = fm.icp_get(self.icp, fm.P_INSTANCE)
+        self.assertNotEqual(second, first)
+        self.assertEqual(self.stub.state.instances[second]['reason'], 'manual')
+        self.assertIsNone(fm.icp_get(self.icp, fm.P_KEY), 'used once')
+        self.assertEqual(self.run_push()['result'], 'pushed')
+        self.assertEqual(len(self.stub_requests('enroll')), enrolls + 1, 'once')
+
+    def test_a_refused_key_on_a_revoked_database_is_not_retried(self):
+        # Value: protects=a key that Fivenines refuses (401 on /enroll) on a revoked database is remembered as refused: no enrollment loop until the key changes; fails_when=every run re-enrolls with the refused key; why_new=#20; seam=enrolled_at moved back; no_claim=none
         self.run_push()
         requests.post(self.stub.url + '/_stub/revoke', timeout=5,
                       json={'instance_id': fm.icp_get(self.icp, fm.P_INSTANCE)})
         self.assertEqual(self.run_push()['result'], 'revoked')
-        fm.icp_set(self.icp, fm.P_ENROLLED_AT, str(int(time.time()) - 2 * 86400))  # enrolled days ago
-        fm.icp_set(self.icp, fm.P_KEY, self.key)  # pasted now
-        self.assertEqual(self.run_push(trigger='manual', force=True)['result'], 'revoked')
-        self.assertEqual(fm.icp_get(self.icp, fm.P_KEY), self.key, 'kept for Re-enroll')
-        self.assertEqual(self.run_push(trigger='manual', force=True, reenroll=True)['result'], 'pushed')
-        self.assertIsNone(fm.icp_get(self.icp, fm.P_KEY), 'used once')
+        requests.post(self.stub.url + '/_stub/revoke_key', json={'key': self.key}, timeout=5)
+        fm.icp_set(self.icp, fm.P_ENROLLED_AT, str(int(time.time()) - 2 * 86400))
+        fm.icp_set(self.icp, fm.P_KEY, self.key)
+        self.assertEqual(self.run_push()['result'], 'enrollment_refused')
+        n = len(self.stub.state.requests)
+        for _i in range(3):
+            self.expire_backoff()
+            self.assertEqual(self.run_push()['result'], 'enrollment_refused')
+        self.assertEqual(len(self.stub.state.requests), n, 'no loop with a refused key')
+
+    def test_uninstall_wipes_everything_and_a_reinstall_starts_clean(self):
+        # Value: protects=the uninstall hook removes every fivenines.* parameter (secret, instance, fingerprint, status, key...), the Settings form's stored key and this host's state.json, on every serie (16 passes (cr, registry), 17+ env): a reinstall enrolls fresh instead of pushing a dead secret; fails_when=the hook only stops counting (the founder's QA, #20); why_new=#20; seam=the hook is called directly (a real uninstall reloads the registry); no_claim=other hosts' state.json
+        import odoo.addons.fivenines_monitoring as module
+        self.run_push()
+        first = fm.icp_get(self.icp, fm.P_INSTANCE)
+        requests.post(self.stub.url + '/_stub/revoke', timeout=5, json={'instance_id': first})
+        self.assertEqual(self.run_push()['result'], 'revoked')
+        self.env['res.config.settings'].create({'fivenines_enrollment_key': 'k' * 64})
+        self.assertTrue(os.path.exists(os.path.join(self.spool_dir, spool.STATE_FILE)))
+        if release.version_info[0] >= 17:
+            module.uninstall_hook(self.env)
+        else:
+            module.uninstall_hook(self.env.cr, self.env.registry)
+        left = self.env['ir.config_parameter'].sudo().search([('key', '=like', 'fivenines.%')])
+        self.assertFalse(left, left.mapped('key'))
+        self.env.cr.execute('SELECT count(*) FROM res_config_settings WHERE fivenines_enrollment_key IS NOT NULL')
+        self.assertEqual(self.env.cr.fetchone()[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.spool_dir, spool.STATE_FILE)))
+        # reinstalled: the administrator pastes the key again
+        COLLECTOR.dbs[self.env.cr.dbname] = self.spool_dir
+        fm.icp_set(self.icp, fm.P_API_URL, self.stub.url)
+        fm.icp_set(self.icp, fm.P_KEY, self.key)
+        self.assertEqual(self.run_push()['result'], 'pushed')
+        second = fm.icp_get(self.icp, fm.P_INSTANCE)
+        self.assertNotEqual(second, first)
+        self.assertEqual(self.stub.state.instances[second]['reason'], 'first_enrollment')
 
     def test_copy_with_a_refused_key_stays_silent(self):
         # Value: protects=a copy whose copied secret and key are both refused waits for another key without calling /enroll every minute; fails_when=the copy re-announces each run; why_new=review fix-check (red team); seam=none; no_claim=none
