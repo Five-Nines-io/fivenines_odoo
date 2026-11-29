@@ -5,7 +5,10 @@ name: Release
 # 20.0, and attaches it to a GitHub release marked "latest". The app links to
 #   https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/fivenines_monitoring.zip
 # (the asset name never changes; fivenines_monitoring-<x.y>.zip is the same
-# file under a versioned name).
+# file under a versioned name), and install.sh, the one-command installer for
+# the official Debian/Ubuntu package:
+#   curl -fsSL https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/install.sh | sudo bash
+# checked with shellcheck and run against the official package of 16.0 to 20.0.
 #
 # workflow_dispatch builds and checks only (no release), from any branch.
 
@@ -29,6 +32,8 @@ jobs:
         run: |
           tools/build_zip.sh HEAD dist | tee build.txt
           grep '^version=' build.txt >> "$GITHUB_OUTPUT"
+          cp tools/install.sh dist/install.sh
+          (cd dist && sha256sum install.sh >> SHA256SUMS)
       - name: The tag is the manifest version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -72,9 +77,46 @@ jobs:
             docker run --rm --network host -e HOST=127.0.0.1 -e USER=odoo -e PASSWORD=odoo \
             -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" odoo:${{ matrix.odoo }} --
 
+  install-script:
+    name: install.sh (Odoo ${{ matrix.odoo }} package)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {odoo: "16.0", image: "debian:bullseye"}
+          - {odoo: "17.0", image: "debian:bookworm"}
+          - {odoo: "18.0", image: "ubuntu:noble"}
+          - {odoo: "19.0", image: "ubuntu:noble"}
+          - {odoo: "20.0", image: "ubuntu:noble"}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U odoo" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-zip
+          path: dist/
+      - name: shellcheck
+        run: shellcheck dist/install.sh tools/*.sh
+      - name: install.sh against the official package
+        run: |
+          docker run --rm --network host -v "$PWD:/src:ro" -v "$PWD/dist:/dist:ro" \
+            ${{ matrix.image }} bash /src/tools/check_install_debian.sh ${{ matrix.odoo }}
+
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, check]
+    needs: [build, check, install-script]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,5 +132,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "fivenines_monitoring $VERSION" \
-            --notes "One zip for Odoo 16.0 to 20.0, checked to install and upgrade on each. Unpack it into an addons directory (see the README). SHA256SUMS lists the checksums." \
-            dist/fivenines_monitoring.zip "dist/fivenines_monitoring-$VERSION.zip" dist/SHA256SUMS
+            --notes "One zip for Odoo 16.0 to 20.0, checked to install and upgrade on each. On the official Debian/Ubuntu package, install or upgrade in one command: curl -fsSL https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/install.sh | sudo bash (it never restarts Odoo; see the README). Otherwise unpack the zip into an addons directory. SHA256SUMS lists the checksums." \
+            dist/fivenines_monitoring.zip "dist/fivenines_monitoring-$VERSION.zip" dist/install.sh dist/SHA256SUMS

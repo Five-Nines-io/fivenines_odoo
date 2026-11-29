@@ -154,6 +154,12 @@ class TestEnrollAndPush(FiveninesCase, TransactionCase):
         self.assertFalse(p2['window']['baseline_reset'])
         self.assertEqual(len(self.stub_requests('enroll')), 1)
 
+    def test_listed_under_the_default_apps_filter(self):
+        # Value: protects=the module shows under Odoo's default "Apps" filter (application = True), so an administrator finds it after "Update Apps List"; fails_when=application goes back to False and the module hides behind the filter; why_new=#14 (founder's production QA); seam=none; no_claim=the Apps screen itself
+        module = self.env['ir.module.module'].search([('name', '=', 'fivenines_monitoring')])
+        self.assertEqual((module.state, module.application), ('installed', True))
+        self.assertIn(module, self.env['ir.module.module'].search([('application', '=', True)]))
+
     def test_key_is_used_once(self):
         # Value: protects=a key pasted in Settings is removed after a successful enrollment and the secret keeps the API that issued it; fails_when=the module keeps the organization key in the database; why_new=#7 (founder decision); seam=none; no_claim=odoo.conf keys (never written)
         self.assertEqual(self.run_push()['result'], 'pushed')

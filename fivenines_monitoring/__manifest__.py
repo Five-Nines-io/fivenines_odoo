@@ -22,7 +22,7 @@ Nothing to open on the firewall: the instance pushes, Fivenines never pulls.
     # runs a migration of a three-part x.y.z version (it takes x.y.z for a full
     # serie version). Each release bumps y; migrations go in migrations/x.y/.
     # The publish workflow prefixes the serie on the Apps Store branches.
-    'version': '1.0',
+    'version': '1.1',
     'category': 'Administration',
     'author': 'Fivenines',
     'website': 'https://fivenines.io',
@@ -35,5 +35,8 @@ Nothing to open on the firewall: the instance pushes, Fivenines never pulls.
     ],
     'uninstall_hook': 'uninstall_hook',
     'installable': True,
-    'application': False,
+    # an application: listed under Odoo's default "Apps" filter (1.1; 1.0 was
+    # hidden by it). Nothing to migrate: Odoo reads it from this manifest when it
+    # updates the apps list or upgrades the module.
+    'application': True,
 }
