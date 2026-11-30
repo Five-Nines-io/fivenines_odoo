@@ -87,13 +87,25 @@ class FiveninesCase:
         self.monitor = self.env['fivenines.monitor']
 
     # helpers
-    def run_push(self, **kw):
+    def run_push(self, aged=True, **kw):
+        # each run is a scheduled action a minute after the previous push (the
+        # pacing of contract revision 5 is tested in test_nodes)
+        if aged:
+            self.forget_pace()
         return self.monitor._fn_run(**kw)
+
+    def forget_pace(self):
+        path = os.path.join(self.spool_dir, spool.STATE_FILE)
+        state = spool.read_json(path)
+        if state and state.pop('last_push', None) is not None:
+            spool.write_json_atomic(path, state)
 
     def stub_requests(self, path=None):
         return [r for r in self.stub.state.requests if path is None or r['path'] == path]
 
     def last_payload(self):
+        if not self.stub.state.pushes:
+            self.fail('no accepted push; stub schema errors: %s' % self.stub.state.schema_errors[-3:])
         return self.stub.state.pushes[-1]['payload']
 
     def fail_next(self, status, count=1, path='collect', retry_after=None):
@@ -344,7 +356,7 @@ class TestErrors(FiveninesCase, TransactionCase):
 
         self.run_push()
         same_shape(self.stub.state.enroll_bodies[-1], example('enroll_with_key.json'))
-        same_shape(self.last_payload(), example('push_full.json'))
+        same_shape(self.last_payload(), example('push_rev5_full.json'))
         fm.icp_set(self.icp, 'database.uuid', 'copied-%s' % secrets.token_hex(4))
         self.run_push()
         same_shape(self.stub.state.enroll_bodies[-1], example('enroll_copy_with_secret.json'))
@@ -1204,6 +1216,16 @@ class TestApproval(FiveninesCase, TransactionCase):
 @tagged('post_install', '-at_install', 'fivenines')
 class TestPayloadExtras(FiveninesCase, TransactionCase):
     """#5 every URL the database knows, #6 error messages on by default."""
+
+    def test_longest_transaction_is_never_negative(self):
+        # Value: protects=longest_transaction_seconds is measured on the clock of the read, never on the reading transaction's start: a transaction that began after it never reads as negative; fails_when=a long run (the cron's transaction, a test class) sends a negative value and the push is refused (422, schema minimum 0); why_new=regression (an intermittent 422 in the Odoo 19 suite while #22 was built); seam=a second cursor holding a newer transaction; no_claim=none
+        time.sleep(0.05)  # this test's transaction started earlier
+        with self.registry.cursor() as other:
+            other.execute('SELECT 1')  # idle in transaction, started after ours
+            block = self.monitor._fn_collect_database()
+            other.rollback()
+        self.assertIsNotNone(block['longest_transaction_seconds'])
+        self.assertGreaterEqual(block['longest_transaction_seconds'], 0)
 
     def test_urls_from_base_url_and_websites(self):
         # Value: protects=base_url comes first, website domains follow normalized (https:// added), without duplicates; fails_when=a scheme-less website domain or a duplicate breaks monitor matching; why_new=#5; seam=none; no_claim=the website module itself (not installed in tests)

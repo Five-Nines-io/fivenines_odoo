@@ -141,9 +141,11 @@ class StubState:
         self.log_file = log_file
         self.enroll_schema = load_schema('enroll_request.schema.json')
         self.push_schema = load_schema('push_payload.schema.json')
+        self.node_schema = load_schema('push_node.schema.json')  # revision 5 node pushes
         self.heartbeat_schema = load_schema('heartbeat.schema.json')
         self.heartbeats = []
         self.enroll_bodies = []
+        self.converge_after = 300  # rule 1 under several nodes: an old fingerprint after this -> 409
         self.schema_errors = []
 
     def public(self):
@@ -162,6 +164,7 @@ class StubState:
 
 COPY_COMPONENTS = ('database', 'database_uuid', 'odoo_stage', 'neutralized')
 STABLE_PUSHES = 3  # contract s5 rule 1
+NODE_LIVE = 600     # contract s5: a node ages out after 10 minutes without a push
 COPY_REASONS = ('fingerprint_changed', 'conflict')  # contract s3: always pending
 
 
@@ -356,6 +359,10 @@ class Handler(BaseHTTPRequestHandler):
             'last_push_at': None,
             'last_identity': None,
             'recent_places': [],  # (identity, stream_id) of the last accepted pushes
+            # revision 5: per node_id ('' = revision 4 pushes) its last push time;
+            # a URL change pending convergence
+            'nodes': {},
+            'url_change': None,
             'push_count': 0,
             'pending_checks': 0,
             'last_payload': None,
@@ -485,7 +492,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(410, {'status': 'error', 'code': 'ignored', 'name': inst['name'],
                                     'message': 'This database is ignored in Fivenines'})
         heartbeat = isinstance(body, dict) and body.get('kind') == 'heartbeat'
-        schema = st.heartbeat_schema if heartbeat else st.push_schema
+        node_push = isinstance(body, dict) and body.get('push_kind') == 'node'
+        schema = st.heartbeat_schema if heartbeat else st.node_schema if node_push else st.push_schema
         errors = validate(body, schema) if schema else []
         if errors:
             with st.lock:
@@ -524,27 +532,20 @@ class Handler(BaseHTTPRequestHandler):
         process = body.get('process') or {}
         identity = (body['instance'].get('hostname'), process.get('pid'), process.get('started_at'))
         place = [list(identity), body.get('stream_id')]
+        node = body.get('node_id') or ''  # '' = a revision 4 push (node null)
         with st.lock:
-            status = None
-            if fingerprint != inst['fingerprint']:
-                # contract s5 rule 1: adopt a URL change only from a STABLE place:
-                # the same identity and stream_id over the last STABLE_PUSHES
-                # accepted pushes (all of them when fewer were accepted; none:
-                # nobody else used the token). Anything else -> 409, whatever
-                # the silence: a copy is proposed, never added.
-                recent = inst['recent_places'][-STABLE_PUSHES:]
-                if all(p == place for p in recent):
-                    inst['fingerprint'] = fingerprint
-                    inst['fingerprint_components'] = body['instance'].get('fingerprint_components')
-                else:
-                    status = 409
+            status, held = self._rule_1(inst, node, fingerprint, place, body, now)
             if status is None:
                 inst['recent_places'] = (inst['recent_places'] + [place])[-STABLE_PUSHES:]
+                inst['nodes'][node] = {'last_at': now}
                 inst['last_identity'] = identity
                 inst['last_push_at'] = now
                 inst['push_count'] += 1
                 inst['last_payload'] = body
-                st.pushes.append({'instance_id': instance_id, 'received_at': now, 'payload': body})
+                # counters of a push held while a URL change is pending count
+                # only once it is adopted (never on a 409): 'held' says so
+                st.pushes.append({'instance_id': instance_id, 'received_at': now, 'payload': body,
+                                  'held': held})
                 if len(st.pushes) > 500:
                     del st.pushes[:100]
         if status == 409:
@@ -557,6 +558,61 @@ class Handler(BaseHTTPRequestHandler):
                                     'payload': body}) + '\n')
         self._record('collect', 200, instance_id)
         self._send(200, {'status': 'ok', 'state': 'monitored'})
+
+
+    def _rule_1(self, inst, node, fingerprint, place, body, now):
+        """Contract s5, rule 1 (caller holds the lock): (status, held).
+
+        One live node (revision 4, or no other node pushed in the last 10
+        minutes): revision 4's rule. Adopt a URL change only from a STABLE place:
+        the instance's last STABLE_PUSHES accepted pushes (all of them when
+        fewer; none: nobody else used the token) all from this identity and
+        stream_id, so this node's own too. Anything else -> 409, whatever the
+        silence: a copy is proposed, never added (a production silent for 20
+        minutes is no longer live, but its push among the last 3 still says
+        another place used the token).
+
+        Several live nodes (revision 5): convergence alone decides. The change is
+        adopted once every node live at the first new-fingerprint push pushed it
+        too; an old-fingerprint push more than converge_after seconds after that
+        first push gives the new side a 409. Meanwhile its pushes are accepted,
+        their counters held.
+        """
+        st = self.state
+        change = inst['url_change']
+        live = {n for n, v in inst['nodes'].items() if now - v.get('last_at', 0) < NODE_LIVE}
+        if fingerprint == inst['fingerprint']:
+            if change and now - change['first_at'] > st.converge_after and node in live:
+                change['conflict'] = True
+            return None, False
+        if change and change['fingerprint'] == fingerprint:
+            if change['conflict']:
+                return 409, False
+            change['waiting'] = [n for n in change['waiting'] if n != node and n in live]
+            if not change['waiting']:
+                self._adopt(inst, body)
+                return None, False
+            return None, True
+        others = sorted(live - {node}) if node else []
+        if not others:
+            recent = inst['recent_places'][-STABLE_PUSHES:]
+            if all(p == place for p in recent):
+                self._adopt(inst, body)
+                return None, False
+            return 409, False
+        inst['url_change'] = {'fingerprint': fingerprint, 'first_at': now, 'waiting': others,
+                              'conflict': False,
+                              'components': body['instance'].get('fingerprint_components')}
+        return None, True
+
+    def _adopt(self, inst, body):
+        inst['fingerprint'] = body['instance']['fingerprint']
+        inst['fingerprint_components'] = body['instance'].get('fingerprint_components')
+        inst['url_change'] = None
+        for push in self.state.pushes:
+            if (push['instance_id'] == inst['instance_id']
+                    and push['payload'].get('instance', {}).get('fingerprint') == inst['fingerprint']):
+                push['held'] = False
 
 
 class StubServer:

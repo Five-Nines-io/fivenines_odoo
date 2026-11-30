@@ -1,9 +1,15 @@
 # Part of Fivenines Monitoring. License LGPL-3.
 """The minute push: enrollment, fingerprint, collectors, delivery.
 
-Everything here runs inside Odoo: in the cron (one run per minute) or from the
-settings buttons. It must never raise out of the cron (Odoo 18+ deactivates a
-cron that keeps failing) and never block it (short HTTP timeouts, backoff).
+Everything here runs inside Odoo: in the cron (one run per minute), from the
+node's pusher thread (contract revision 5, node_pusher.py) or from the settings
+buttons. It must never raise out of the cron (Odoo 18+ deactivates a cron that
+keeps failing) and never block it (short HTTP timeouts, backoff).
+
+Revision 5: the scheduled action's push is the FULL push (the node's spool and
+the database blocks: crons, database, the instance's database fields); each
+node's timer sends a NODE push (its spool and the database's identity only).
+A node pushes once a minute, full or node, never both (_fn_run_locked).
 """
 
 import hashlib
@@ -22,9 +28,11 @@ import odoo
 from odoo import SUPERUSER_ID, api, fields, models, release, tools
 
 from ..lib import client as fn_client
+from ..lib import node as fn_node
 from ..lib import spool, stats
 from ..lib import system as fn_system
 from ..lib.collector import COLLECTOR, access_logger_name
+from .node_pusher import PACE, PUSHER, flush_interval, pace_due, timer_alive
 
 _logger = logging.getLogger(__name__)
 
@@ -61,6 +69,14 @@ CRON_STATE_ORDER = {'stuck': 0, 'late': 1, 'failing': 2, 'running': 3, 'ok': 4}
 HOLD_LONG = 3600        # 402 / 403: try again in an hour
 RETRY_REVOKED = 86400   # 401: try again once a day (heals a server-side mistake)
 HEARTBEAT_EVERY = 900   # paused: one heartbeat every 15 minutes (contract s4)
+HANDOVER_MAX_AGE = 120  # handed database blocks older than this are dropped, never sent
+MAX_NODES = 16          # node identities kept in fivenines.server_identity
+# while the database is in one of these, only the scheduled action talks to
+# Fivenines: a node's timer stays silent (contract s5, "The push model")
+TIMER_SILENT_STATES = ('pending', 'ignored', 'revoked', 'copy_needs_key', 'enrollment_refused')
+# a run with one of these results leaves what the last push kept for the final push
+KEEP_CONTEXT_RESULTS = ('pushed', 'paced', 'handed', 'push_failed', 'backoff', 'busy')
+FINGERPRINT_PARAMS = ('database.uuid', 'web.base.url', 'database.is_neutralized')
 WARN_EVERY = 900        # rate limit of our own warnings, per kind
 
 _last_warning = {}
@@ -194,6 +210,11 @@ class FiveninesMonitor(models.AbstractModel):
             COLLECTOR.install(force_werkzeug_info=_conf_bool(
                 'fivenines_capture_quiet_werkzeug', 'FIVENINES_CAPTURE_QUIET_WERKZEUG', True),
                 access_logger=access_logger_name())
+            COLLECTOR.flush_interval = flush_interval()
+            # a worker that inherits the registry from the prefork master never
+            # runs this hook: its flusher starts the pusher there
+            COLLECTOR.on_process_start = PUSHER.start
+            PUSHER.start()
         except Exception:  # noqa: BLE001
             _logger.warning('Fivenines: could not install the request collector', exc_info=True)
 
@@ -270,6 +291,11 @@ class FiveninesMonitor(models.AbstractModel):
             'fivenines_allow_insecure_http', 'FIVENINES_ALLOW_INSECURE_HTTP', False))
 
     @api.model
+    def _fn_in_test(self):
+        registry = self.env.registry
+        return _testing() or (hasattr(registry, 'in_test_mode') and registry.in_test_mode())
+
+    @api.model
     def _fn_store(self, values):
         """Write parameters on their own committed cursor.
 
@@ -331,36 +357,40 @@ class FiveninesMonitor(models.AbstractModel):
     # identity
     # ------------------------------------------------------------------
     @api.model
+    def _fn_fingerprint_params(self):
+        """The fingerprint's parameters, read from the database, never from the
+        ORM cache: the pusher thread runs outside any request, where nothing
+        refreshes a process's caches, and must not push an old web.base.url."""
+        Param = self.env['ir.config_parameter'].sudo()
+        Param.flush_model(['key', 'value'])  # this transaction's own writes
+        self.env.cr.execute('SELECT key, value FROM ir_config_parameter WHERE key IN %s',
+                            [FINGERPRINT_PARAMS])
+        found = dict(self.env.cr.fetchall())
+        return {k: (found.get(k) or None) for k in FINGERPRINT_PARAMS}
+
+    @api.model
     def _fn_fingerprint(self):
-        icp = self.env['ir.config_parameter'].sudo()
+        found = self._fn_fingerprint_params()
         components = {
             'database': self.env.cr.dbname,
-            'database_uuid': icp_get(icp, 'database.uuid'),
-            'base_url': normalize_url(icp_get(icp, 'web.base.url')),
+            'database_uuid': found['database.uuid'],
+            'base_url': normalize_url(found['web.base.url']),
             'odoo_stage': os.environ.get('ODOO_STAGE') or None,
             # set by Odoo's neutralization (16+): a neutralized database is a copy
-            'neutralized': _truthy(icp_get(icp, 'database.is_neutralized')),
+            'neutralized': _truthy(found['database.is_neutralized']),
         }
         digest = hashlib.sha256(json.dumps(components, sort_keys=True).encode()).hexdigest()
         return components, digest
 
     @api.model
     def _fn_server_identity(self):
-        """Odoo master process (pid + start time) and server mode."""
-        import psutil  # noqa: PLC0415
-        from odoo.service import server as odoo_server  # noqa: PLC0415
-        server = getattr(odoo_server, 'server', None)
-        mode = {
-            'PreforkServer': 'prefork',
-            'ThreadedServer': 'threaded',
-            'GeventServer': 'gevent',
-        }.get(type(server).__name__) if server is not None else None
-        pid = getattr(server, 'pid', None) or os.getpid()
-        try:
-            started_at = round(psutil.Process(pid).create_time(), 2)
-        except Exception:  # noqa: BLE001
-            pid, started_at = os.getpid(), round(COLLECTOR.started_at, 2)
-        return {'pid': pid, 'started_at': started_at, 'mode': mode}
+        return server_identity()
+
+    @api.model
+    def _fn_node_id(self):
+        """This node's id for this database (contract s5, "node_id")."""
+        name, _source = _conf('fivenines_node_name', 'FIVENINES_NODE_NAME')
+        return fn_node.current_node_id(self._fn_spool_dir(), node_name=name)
 
     @api.model
     def _fn_urls(self, base_url):
@@ -405,10 +435,15 @@ class FiveninesMonitor(models.AbstractModel):
             self._fn_module_version(), release.version, platform.python_version())
 
     @api.model
-    def _fn_instance_info(self, components, digest):
+    def _fn_edition(self):
         self.env.cr.execute(
             "SELECT 1 FROM ir_module_module WHERE name = 'web_enterprise' AND state = 'installed'")
-        enterprise = bool(self.env.cr.fetchone())
+        return 'enterprise' if self.env.cr.fetchone() else 'community'
+
+    @api.model
+    def _fn_instance_info(self, components, digest, urls=None, edition=None):
+        """The full instance object (enrollment, heartbeat, a full push). `urls`
+        and `edition` come with handed database blocks."""
         return {
             'fingerprint': digest,
             'fingerprint_components': components,
@@ -416,16 +451,49 @@ class FiveninesMonitor(models.AbstractModel):
             'database_uuid': components['database_uuid'],
             'base_url': components['base_url'],
             'odoo_stage': components['odoo_stage'],
-            'urls': self._fn_urls(components['base_url']),
+            'urls': urls if urls is not None else self._fn_urls(components['base_url']),
             'odoo_version': release.version,
             'odoo_serie': release.serie,
             'odoo_version_info': list(release.version_info),
-            'edition': 'enterprise' if enterprise else 'community',
+            'edition': edition or self._fn_edition(),
             'module_version': self._fn_module_version(),
             'python_version': platform.python_version(),
             'hostname': socket.gethostname(),
             'workers': tools.config.get('workers'),
             'max_cron_threads': tools.config.get('max_cron_threads'),
+        }
+
+    @api.model
+    def _fn_instance_node(self, components, digest):
+        """A node push's instance object: the database's identity and this node's
+        own facts, none of the database's heavy reads (contract s4)."""
+        return node_instance(components, digest)
+
+    @api.model
+    def _fn_database_blocks(self):
+        """The database blocks of a full push, read now, with their read time on
+        PostgreSQL's clock (`database_read_at`: one clock for every node)."""
+        errors = []
+
+        def guard_sql(name, fn):
+            # a savepoint, so a failed query (statement_timeout...) nulls its
+            # block instead of aborting the transaction
+            try:
+                with self.env.cr.savepoint():
+                    return fn()
+            except Exception as e:  # noqa: BLE001
+                errors.append({'collector': name, 'type': type(e).__name__, 'message': str(e)[:200]})
+                return None
+        self.env.cr.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())')
+        read_at = round(float(self.env.cr.fetchone()[0]), 3)
+        components, _digest = self._fn_fingerprint()
+        return {
+            'read_at': read_at,
+            'urls': self._fn_urls(components['base_url']),
+            'edition': self._fn_edition(),
+            'crons': guard_sql('crons', self._fn_collect_crons),
+            'database': guard_sql('database', self._fn_collect_database),
+            'errors': errors,
         }
 
     # ------------------------------------------------------------------
@@ -457,6 +525,7 @@ class FiveninesMonitor(models.AbstractModel):
     # ------------------------------------------------------------------
     @api.model
     def _cron_push(self):
+        PUSHER.start()  # the cron worker of a node may never have counted anything
         try:
             self._fn_run(trigger='cron')
         except Exception:  # noqa: BLE001 - never fail the cron
@@ -475,7 +544,12 @@ class FiveninesMonitor(models.AbstractModel):
             except Exception as e:  # noqa: BLE001
                 outcome = {'result': 'error', 'message': '%s: %s' % (type(e).__name__, str(e)[:200])}
                 _warn('run', 'Fivenines: push failed', exc_info=True)
-            state['last_run'] = dict(outcome, at=time.time(), trigger=trigger)
+            if outcome.get('result') not in KEEP_CONTEXT_RESULTS:
+                # nothing this process kept is current any more (paused, pending,
+                # revoked...): no final push from it (node_pusher.final_push)
+                PUSHER.keep(self.env.cr.dbname, None)
+            if trigger != 'timer' or outcome.get('result') not in ('paced', 'skipped'):
+                state['last_run'] = dict(outcome, at=time.time(), trigger=trigger)
             self._fn_save_state(directory, state)
             return outcome
 
@@ -483,6 +557,10 @@ class FiveninesMonitor(models.AbstractModel):
     def _fn_run_locked(self, directory, state, trigger, force, reenroll=False):
         now = time.time()
         params = self._fn_params()
+        if trigger == 'timer':
+            skipped = self._fn_timer_skips(params, state)
+            if skipped:
+                return skipped
         if _truthy(params.get(P_PAUSED)):
             # checked first: a Re-enroll while paused must not forget anything
             self._fn_sweep(directory, state)
@@ -532,6 +610,10 @@ class FiveninesMonitor(models.AbstractModel):
                 # database: a copy. It announces itself with the secret it
                 # carries (contract s5); the secret, fingerprint and instance id
                 # are kept until a new enrollment succeeds.
+                if trigger == 'timer':
+                    # announced by the scheduled action's run; a node's timer
+                    # pushes nothing meanwhile (contract s5, "The push model")
+                    return {'result': 'skipped', 'reason': 'copy'}
                 copy_of = {'reason': 'fingerprint_changed', 'changed': changed,
                            'previous_instance_id': params.get(P_INSTANCE)}
             else:
@@ -618,13 +700,72 @@ class FiveninesMonitor(models.AbstractModel):
             return self._fn_after_enroll(api_client, directory, state, params, outcome,
                                          components, digest, time.time())
 
-        if params.get(P_KEY) and params.get(P_ENDPOINT) and (
+        if trigger != 'timer' and params.get(P_KEY) and params.get(P_ENDPOINT) and (
                 status.get('state') not in KEY_NEEDED_STATES or self._fn_key_predates_enrollment(params)):
             # used once: the key of a run that rolled back, or a key pasted on a
             # database that does not need one. Kept only while a Re-enroll needs
             # it (revoked, ignored, a copy that needs a key) and not yet used.
             self._fn_forget_settings_key(params)
-        return self._fn_push(api_client, directory, state, params, secret, components, digest, now)
+        blocks = None
+        if trigger == 'timer':
+            # database blocks a scheduled action handed to this node's next push
+            blocks = self._fn_take_handover(directory)
+        elif trigger == 'cron':
+            age = fn_node.mono_age(state.get('last_push'))
+            if age is not None and age < PACE and timer_alive(directory):
+                # this node pushed less than a minute ago and its timer runs:
+                # never two pushes a minute, its next push carries the database
+                # blocks. Without a live timer, the scheduled action pushes.
+                self._fn_hand_over(directory)
+                return {'result': 'handed'}
+        kind = 'node' if trigger == 'timer' and blocks is None else 'full'
+        return self._fn_push(api_client, directory, state, params, secret, components, digest, now,
+                             kind=kind, blocks=blocks, trigger=trigger)
+
+    @api.model
+    def _fn_timer_skips(self, params, state):
+        """Why a node's timer sends nothing now (None: go on). Only the
+        scheduled action talks to Fivenines while the database is not enrolled,
+        paused, held (pending, ignored, revoked, a copy waiting for a key, a
+        refused key), or its push job is off (neutralization, an administrator)."""
+        if not params.get(P_SECRET):
+            return {'result': 'skipped', 'reason': 'not_enrolled'}
+        if _truthy(params.get(P_PAUSED)):
+            return {'result': 'skipped', 'reason': 'paused'}
+        status = json.loads(params[P_STATUS]) if params.get(P_STATUS) else {}
+        if status.get('state') in TIMER_SILENT_STATES:
+            return {'result': 'skipped', 'reason': status['state']}
+        cron = self._fn_cron()
+        if not cron or not cron.sudo().active:
+            return {'result': 'skipped', 'reason': 'cron_inactive'}
+        if not pace_due(state):
+            return {'result': 'paced'}
+        return None
+
+    @api.model
+    def _fn_hand_over(self, directory):
+        """Read the database blocks now and leave them for this node's next push."""
+        blocks = self._fn_database_blocks()
+        spool.write_json_atomic(os.path.join(directory, spool.HANDOVER_FILE),
+                                {'handed': fn_node.mono_stamp(), 'blocks': blocks})
+
+    @api.model
+    def _fn_take_handover(self, directory):
+        """Handed database blocks, if fresh (120 s on the monotonic clock: the
+        module's freshness guarantee). The file is consumed either way."""
+        path = os.path.join(directory, spool.HANDOVER_FILE)
+        doc = spool.read_json(path)
+        if doc is None:
+            return None
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        age = fn_node.mono_age(doc.get('handed'))
+        blocks = doc.get('blocks')
+        if age is None or age > HANDOVER_MAX_AGE or not isinstance(blocks, dict):
+            return None
+        return blocks
 
     @api.model
     def _fn_heartbeat(self, state, params, now, force):
@@ -699,14 +840,72 @@ class FiveninesMonitor(models.AbstractModel):
                              components, digest, now)
 
     @api.model
-    def _fn_push(self, api_client, directory, state, params, secret, components, digest, now):
+    def _fn_push(self, api_client, directory, state, params, secret, components, digest, now,
+                 kind='full', blocks=None, trigger=None):
         if not state.get('acked') and 'last_ack_end' not in state:
             state.update(self._fn_fresh_baseline(directory, now))
-        payload, commit = self._fn_build_payload(directory, state, params, components, digest, now)
+        payload, commit = self._fn_build_payload(directory, state, params, components, digest, now,
+                                                 kind=kind, blocks=blocks)
         payload['instance']['fingerprint_change'] = state.get('fingerprint_change')
+        mark_sent(state, payload, by_cron=trigger != 'timer')
+        # stored before the send: a send cut by a crash is never repeated under
+        # the same attempt number
+        self._fn_save_state(directory, state)
+        if trigger == 'timer' and not self._fn_in_test():
+            # a slow Fivenines never holds this transaction open (the pusher
+            # thread's own cursor; the answer is recorded in a new transaction)
+            self.env.cr.commit()
         result = api_client.push(secret, payload)
-        return self._fn_handle_push(api_client, directory, state, params, components, digest,
-                                    payload, commit, result, now)
+        out = self._fn_handle_push(api_client, directory, state, params, components, digest,
+                                   payload, commit, result, now)
+        if out.get('result') == 'pushed':
+            PUSHER.keep(self.env.cr.dbname, self._fn_context(
+                secret, api_client, payload['node_id'], components, digest, params,
+                commit['server'], commit['data_path']))
+        return out
+
+    @api.model
+    def _fn_context(self, secret, api_client, node_id, components, digest, params, server, data_path):
+        """What a final push needs, kept in this process's memory only (it runs
+        when Odoo has closed its database connections)."""
+        return {
+            'dbname': self.env.cr.dbname,
+            'secret': secret,
+            'api_url': api_client.base_url,
+            'user_agent': api_client.user_agent,
+            'node_id': node_id,
+            'components': components,
+            'digest': digest,
+            'instance_id': params.get(P_INSTANCE),
+            'previous_server': server,
+            'data_path': data_path,
+            'messages_on': not _truthy(params.get(P_MESSAGES_OFF)),
+        }
+
+    @api.model
+    def _fn_final_context(self):
+        """The holder's refresh of what its final push needs, without pushing
+        (the scheduled action may keep its node), or None when its timer would
+        stay silent (paused, held, a copy...)."""
+        params = self._fn_params()
+        skipped = self._fn_timer_skips(params, {})
+        if skipped:
+            return None
+        components, digest = self._fn_fingerprint()
+        stored = json.loads(params[P_FINGERPRINT]) if params.get(P_FINGERPRINT) else None
+        if not stored or stored.get('hash') != digest or not params.get(P_ENDPOINT):
+            return None  # a change the next run handles first
+        try:
+            api_url = fn_client.check_api_url(params[P_ENDPOINT], allow_insecure=_conf_bool(
+                'fivenines_allow_insecure_http', 'FIVENINES_ALLOW_INSECURE_HTTP', False))
+        except ValueError:
+            return None
+        node_id = self._fn_node_id()
+        filestore = tools.config.filestore(self.env.cr.dbname)
+        data_path = filestore if os.path.isdir(filestore) else tools.config.get('data_dir')
+        return self._fn_context(params[P_SECRET], fn_client.Client(api_url, self._fn_user_agent()),
+                                node_id, components, digest, params,
+                                previous_server(params.get(P_SERVER), node_id), data_path)
 
     # ------------------------------------------------------------------
     # enrollment
@@ -843,25 +1042,11 @@ class FiveninesMonitor(models.AbstractModel):
                         payload, commit, result, now):
         base = {'status': result.status, 'seq': payload['seq']}
         if result.ok:
-            state['acked'] = commit['acked']
-            state['acked_workers'] = commit['workers']
-            state['last_ack_end'] = now
-            state['seq'] = payload['seq']
-            state['failures'] = 0
-            state['baseline_reset'] = False
-            state['system_prev'] = commit['system_prev']
-            state.pop('next_attempt_at', None)
-            state.pop('fingerprint_change', None)
-            state['last_success'] = {'at': now, 'summary': commit['summary']}
-            for path in commit['delete']:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
-            server = commit['server']
+            apply_ack(state, payload, commit, now)
             store = {}
-            if server and params.get(P_SERVER) != json.dumps(server, sort_keys=True):
-                store[P_SERVER] = json.dumps(server, sort_keys=True)
+            identities = stored_server(params.get(P_SERVER), commit['node_id'], commit['server'], now)
+            if identities:
+                store[P_SERVER] = identities
             if params.get(P_STATUS):  # e.g. a 401 that Fivenines no longer answers
                 store[P_STATUS] = False
             if store:
@@ -936,126 +1121,30 @@ class FiveninesMonitor(models.AbstractModel):
                 acked.pop(key, None)
 
     @api.model
-    def _fn_build_payload(self, directory, state, params, components, digest, now):
+    def _fn_build_payload(self, directory, state, params, components, digest, now, kind='full',
+                          blocks=None):
+        """A full push (the database blocks: read now, or `blocks` handed by a
+        scheduled action) or a node push (none of them)."""
         errors = []
-
-        def guard(name, fn):
-            try:
-                return fn()
-            except Exception as e:  # noqa: BLE001
-                errors.append({'collector': name, 'type': type(e).__name__, 'message': str(e)[:200]})
-                return None
-
-        def guard_sql(name, fn):
-            # a savepoint, so a failed query (statement_timeout...) nulls its
-            # block instead of aborting the cron's transaction
-            def run():
-                with self.env.cr.savepoint():
-                    return fn()
-            return guard(name, run)
-
-        if not state.get('stream'):
-            state['stream'] = uuid.uuid4().hex
-
-        # -- per-process counters -> deltas since the last acknowledged push
+        server = guard(errors, 'process', self._fn_server_identity)
+        node_id = self._fn_node_id()
+        filestore = tools.config.filestore(self.env.cr.dbname)
+        data_path = filestore if os.path.isdir(filestore) else tools.config.get('data_dir')
         COLLECTOR.flush(self.env.cr.dbname)
-        acked = state.get('acked') or {}
-        agg = stats.empty_stats()
-        new_acked, delete, workers = {}, [], []
-        for key, path, pid, start in spool.list_process_files(directory):
-            # alive or dead is decided BEFORE reading: a dead process's file is
-            # final, so the version read is the one deleted after delivery. Read
-            # first, a worker could flush once more and exit in between, and its
-            # last counters would be deleted unsent.
-            alive = spool.process_alive(pid, start)
-            doc = spool.read_json(path)
-            if not doc or not isinstance(doc.get('stats'), dict):
-                continue
-            current = doc['stats']
-            part = stats.delta(current, acked.get(key))
-            if part is None:
-                part = stats.delta(current, None)
-            stats.merge_into(agg, part)
-            started_at = doc.get('started_at', start)
-            # alive, however long idle: keep its baseline (the flusher only
-            # rewrites a file that has new data; dropping the baseline of an
-            # idle worker would resend its whole history on its next flush)
-            if alive:
-                new_acked[key] = stats.baseline_of(current)
-                workers.append({'pid': pid, 'started_at': round(started_at, 2),
-                                'last_flush_at': round(doc.get('flushed_at', 0), 3)})
-            else:
-                delete.append(path)
-
-        start = state.get('last_ack_end') or now
-        window_seconds = max(0.0, now - start)
-        server = guard('process', self._fn_server_identity)
-
-        # -- restart / worker-set events (against the last ACKNOWLEDGED view,
-        #    so an event is resent until Fivenines got it)
-        events = []
-        previous_server = json.loads(params[P_SERVER]) if params.get(P_SERVER) else None
-        if server and previous_server and (
-                previous_server.get('pid') != server['pid']
-                or int(previous_server.get('started_at') or 0) != int(server['started_at'])):
-            events.append({'type': 'server_restart', 'at': server['started_at'],
-                           'previous': previous_server, 'current': server})
-        current_keys = sorted('%d-%d' % (w['pid'], int(w['started_at'])) for w in workers)
-        previous_keys = state.get('acked_workers')
-        if previous_keys is not None and set(previous_keys) != set(current_keys):
-            started = sorted(set(current_keys) - set(previous_keys))
-            exited = sorted(set(previous_keys) - set(current_keys))
-            events.append({'type': 'workers_changed', 'at': now,
-                           'started': [int(k.split('-')[0]) for k in started],
-                           'exited': [int(k.split('-')[0]) for k in exited]})
-
-        system_block, system_prev = None, state.get('system_prev')
-        if server:
-            filestore = tools.config.filestore(self.env.cr.dbname)
-            data_path = filestore if os.path.isdir(filestore) else tools.config.get('data_dir')
-            res = guard('system', lambda: fn_system.collect(
-                state.get('system_prev'), data_path, server['pid'], now=now))
-            if res:
-                system_block, system_prev, sys_errors = res
-                errors.extend(sys_errors)
-
-        http_block = stats.http_payload(agg, window_seconds, COLLECTOR.werkzeug_capture != 'disabled')
-        payload = {
-            'schema_version': SCHEMA_VERSION,
-            'kind': 'metrics',
-            'sent_at': round(now, 3),
-            'stream_id': state['stream'],
-            'seq': (state.get('seq') or 0) + 1,
-            'window': {
-                'start': round(start, 3),
-                'end': round(now, 3),
-                'seconds': round(window_seconds, 3),
-                'baseline_reset': bool(state.get('baseline_reset')),
-            },
-            'instance': dict(self._fn_instance_info(components, digest),
-                             instance_id=params.get(P_INSTANCE)),
-            'process': dict(server or {}, workers=workers,
-                            request_capture=COLLECTOR.werkzeug_capture) if server else None,
-            'events': events,
-            'http': http_block,
-            'logs': stats.logs_payload(agg, messages=not _truthy(params.get(P_MESSAGES_OFF))),
-            'crons': guard_sql('crons', self._fn_collect_crons),
-            'database': guard_sql('database', self._fn_collect_database),
-            'system': system_block,
-            'collector_errors': errors,
-        }
-        commit = {
-            'acked': new_acked,
-            'workers': current_keys,
-            'delete': delete,
-            'server': server,
-            'system_prev': system_prev,
-            'summary': {
-                'requests': http_block['requests_total'] if http_block else None,
-                'errors': payload['logs']['error_count'] + payload['logs']['critical_count'],
-                'workers': len(workers),
-            },
-        }
+        parts, commit = node_parts(directory, state, now, server,
+                                   previous_server(params.get(P_SERVER), node_id), data_path,
+                                   not _truthy(params.get(P_MESSAGES_OFF)), errors)
+        commit.update(node_id=node_id, data_path=data_path)
+        if kind == 'node':
+            instance = self._fn_instance_node(components, digest)
+        else:
+            if blocks is None:
+                blocks = self._fn_database_blocks()
+            errors.extend(blocks.get('errors') or [])
+            instance = self._fn_instance_info(components, digest, urls=blocks.get('urls'),
+                                              edition=blocks.get('edition'))
+        instance['instance_id'] = params.get(P_INSTANCE)
+        payload = assemble(kind, node_id, state, now, instance, parts, errors, blocks)
         return payload, commit
 
     # ------------------------------------------------------------------
@@ -1161,6 +1250,9 @@ class FiveninesMonitor(models.AbstractModel):
     @api.model
     def _fn_collect_database(self):
         cr = self.env.cr
+        # pg_stat_activity is a snapshot taken once per transaction: a long one
+        # (the cron's, a run that waited on the network) would read a stale view
+        cr.execute('SELECT pg_stat_clear_snapshot()')
         cr.execute('SELECT pg_database_size(current_database())')
         size = cr.fetchone()[0]
         cr.execute("""
@@ -1169,7 +1261,7 @@ class FiveninesMonitor(models.AbstractModel):
                    count(*) FILTER (WHERE state = 'idle'),
                    count(*) FILTER (WHERE state IN ('idle in transaction', 'idle in transaction (aborted)')),
                    count(*) FILTER (WHERE wait_event_type = 'Lock'),
-                   EXTRACT(EPOCH FROM max(now() - xact_start)
+                   EXTRACT(EPOCH FROM max(clock_timestamp() - xact_start)
                            FILTER (WHERE state <> 'idle' AND pid <> pg_backend_pid()))
               FROM pg_stat_activity
              WHERE datname = current_database()
@@ -1190,7 +1282,9 @@ class FiveninesMonitor(models.AbstractModel):
                 'idle_in_transaction': idle_tx,
                 'waiting_on_lock': waiting,
             },
-            'longest_transaction_seconds': round(float(longest), 3) if longest is not None else None,
+            # clock_timestamp(), not now() (this transaction's start: a newer
+            # transaction would read negative)
+            'longest_transaction_seconds': round(max(0.0, float(longest)), 3) if longest is not None else None,
             'server_connections_total': server_total,
             'server_max_connections': max_conn,
             'odoo_db_maxconn': tools.config.get('db_maxconn'),
@@ -1232,3 +1326,272 @@ class FiveninesMonitor(models.AbstractModel):
 
 class _Rollback(Exception):
     pass
+
+
+# ----------------------------------------------------------------------
+# payload pieces shared by the runs (Odoo model above) and the final push of
+# a stopping node (node_pusher.py), which runs without the database
+# ----------------------------------------------------------------------
+def guard(errors, name, fn):
+    """fn(), or None with the failure recorded in `errors` (collector_errors)."""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        errors.append({'collector': name, 'type': type(e).__name__, 'message': str(e)[:200]})
+        return None
+
+
+def server_identity():
+    """Odoo master process (pid + start time) and server mode."""
+    import psutil  # noqa: PLC0415
+    from odoo.service import server as odoo_server  # noqa: PLC0415
+    server = getattr(odoo_server, 'server', None)
+    mode = {
+        'PreforkServer': 'prefork',
+        'ThreadedServer': 'threaded',
+        'GeventServer': 'gevent',
+    }.get(type(server).__name__) if server is not None else None
+    pid = getattr(server, 'pid', None) or os.getpid()
+    try:
+        started_at = round(psutil.Process(pid).create_time(), 2)
+    except Exception:  # noqa: BLE001
+        pid, started_at = os.getpid(), round(COLLECTOR.started_at, 2)
+    return {'pid': pid, 'started_at': started_at, 'mode': mode}
+
+
+def node_instance(components, digest):
+    """A node push's instance object (contract s4): the identity and this node's facts."""
+    return {
+        'fingerprint': digest,
+        'fingerprint_components': components,
+        'hostname': socket.gethostname(),
+        'workers': tools.config.get('workers'),
+        'max_cron_threads': tools.config.get('max_cron_threads'),
+        'instance_id': None,
+        'fingerprint_change': None,
+    }
+
+
+def previous_server(raw, node_id):
+    """This node's last acknowledged server identity (fivenines.server_identity
+    keeps one per node since revision 5; a revision 4 module stored a single
+    one, read as this node's)."""
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get('nodes'), dict):
+        prev = data['nodes'].get(node_id)
+        if not isinstance(prev, dict):
+            return None
+        return {k: prev.get(k) for k in ('pid', 'started_at', 'mode')}
+    return data if 'pid' in data else None
+
+
+def stored_server(raw, node_id, server, now):
+    """The new fivenines.server_identity value after an acknowledged push, or
+    None when this node's identity did not change (written on a restart only)."""
+    if not server:
+        return None
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        data = None
+    nodes = data.get('nodes') if isinstance(data, dict) and isinstance(data.get('nodes'), dict) else None
+    prev = (nodes or {}).get(node_id)
+    if nodes is not None and isinstance(prev, dict) and all(
+            prev.get(k) == server.get(k) for k in ('pid', 'started_at', 'mode')):
+        return None
+    nodes = dict(nodes or {})
+    nodes[node_id] = dict(server, at=int(now))
+    if len(nodes) > MAX_NODES:
+        keep = sorted(nodes, key=lambda k: nodes[k].get('at') or 0, reverse=True)[:MAX_NODES]
+        nodes = {k: nodes[k] for k in keep}
+    return json.dumps({'nodes': nodes}, sort_keys=True)
+
+
+def node_parts(directory, state, now, server, prev_server, data_path, messages_on, errors):
+    """This node's blocks (window, process, events, http, logs, system) from its
+    spool, against the last acknowledged push, and what to commit on an ack."""
+    if not state.get('stream'):
+        state['stream'] = uuid.uuid4().hex
+    acked = state.get('acked') or {}
+    agg = stats.empty_stats()
+    new_acked, delete, workers = {}, [], []
+    for key, path, pid, start in spool.list_process_files(directory):
+        # alive or dead is decided BEFORE reading: a dead process's file is
+        # final, so the version read is the one deleted after delivery. Read
+        # first, a worker could flush once more and exit in between, and its
+        # last counters would be deleted unsent.
+        alive = spool.process_alive(pid, start)
+        doc = spool.read_json(path)
+        if not doc or not isinstance(doc.get('stats'), dict):
+            continue
+        current = doc['stats']
+        part = stats.delta(current, acked.get(key))
+        if part is None:
+            part = stats.delta(current, None)
+        stats.merge_into(agg, part)
+        started_at = doc.get('started_at', start)
+        # alive, however long idle: keep its baseline (the flusher only
+        # rewrites a file that has new data; dropping the baseline of an
+        # idle worker would resend its whole history on its next flush)
+        if alive:
+            new_acked[key] = stats.baseline_of(current)
+            workers.append({'pid': pid, 'started_at': round(started_at, 2),
+                            'last_flush_at': round(doc.get('flushed_at', 0), 3)})
+        else:
+            delete.append(path)
+
+    start = state.get('last_ack_end') or now
+    window_seconds = max(0.0, now - start)
+
+    # -- restart / worker-set events (against this node's last ACKNOWLEDGED
+    #    view, so an event is resent until Fivenines got it)
+    events = []
+    if server and prev_server and (
+            prev_server.get('pid') != server['pid']
+            or int(prev_server.get('started_at') or 0) != int(server['started_at'])):
+        events.append({'type': 'server_restart', 'at': server['started_at'],
+                       'previous': prev_server, 'current': server})
+    current_keys = sorted('%d-%d' % (w['pid'], int(w['started_at'])) for w in workers)
+    previous_keys = state.get('acked_workers')
+    if previous_keys is not None and set(previous_keys) != set(current_keys):
+        started = sorted(set(current_keys) - set(previous_keys))
+        exited = sorted(set(previous_keys) - set(current_keys))
+        events.append({'type': 'workers_changed', 'at': now,
+                       'started': [int(k.split('-')[0]) for k in started],
+                       'exited': [int(k.split('-')[0]) for k in exited]})
+
+    system_block, system_prev = None, state.get('system_prev')
+    if server:
+        res = guard(errors, 'system', lambda: fn_system.collect(
+            state.get('system_prev'), data_path, server['pid'], now=now))
+        if res:
+            system_block, system_prev, sys_errors = res
+            errors.extend(sys_errors)
+
+    http_block = stats.http_payload(agg, window_seconds, COLLECTOR.werkzeug_capture != 'disabled')
+    logs = stats.logs_payload(agg, messages=messages_on)
+    parts = {
+        'window': {
+            'start': round(start, 3),
+            'end': round(now, 3),
+            'seconds': round(window_seconds, 3),
+            'baseline_reset': bool(state.get('baseline_reset')),
+        },
+        'process': dict(server or {}, workers=workers,
+                        request_capture=COLLECTOR.werkzeug_capture) if server else None,
+        'events': events,
+        'http': http_block,
+        'logs': logs,
+        'system': system_block,
+    }
+    commit = {
+        'acked': new_acked,
+        'workers': current_keys,
+        'delete': delete,
+        'server': server,
+        'system_prev': system_prev,
+        'summary': {
+            'requests': http_block['requests_total'] if http_block else None,
+            'errors': logs['error_count'] + logs['critical_count'],
+            'workers': len(workers),
+        },
+    }
+    return parts, commit
+
+
+def assemble(kind, node_id, state, now, instance, parts, errors, blocks, final=False):
+    """The push body, in the schema's order (contract s4)."""
+    payload = {
+        'schema_version': SCHEMA_VERSION,
+        'kind': 'metrics',
+        'push_kind': kind,
+        'node_id': node_id,
+        'sent_at': round(now, 3),
+        'stream_id': state['stream'],
+        'seq': (state.get('seq') or 0) + 1,
+        'attempt': 1,  # set by mark_sent
+    }
+    if final:
+        payload['final'] = True
+    payload.update(window=parts['window'], instance=instance, process=parts['process'],
+                   events=parts['events'], http=parts['http'], logs=parts['logs'])
+    if kind == 'full':
+        payload.update(crons=blocks.get('crons'), database=blocks.get('database'))
+    payload['system'] = parts['system']
+    if kind == 'full':
+        payload['database_read_at'] = blocks['read_at']
+    payload['collector_errors'] = errors
+    return payload
+
+
+def mark_sent(state, payload, by_cron):
+    """Number the send of this (stream_id, seq) and stamp the node's pace."""
+    seq, stream = payload['seq'], payload['stream_id']
+    if state.get('attempt_seq') == seq and state.get('attempt_stream') == stream:
+        attempt = int(state.get('attempt') or 0) + 1
+    else:
+        attempt = 1
+    payload['attempt'] = attempt
+    state.update(attempt=attempt, attempt_seq=seq, attempt_stream=stream,
+                 last_push=fn_node.mono_stamp(), last_push_cron=bool(by_cron))
+
+
+def apply_ack(state, payload, commit, now):
+    """An acknowledged push: its counters become the baseline."""
+    state['acked'] = commit['acked']
+    state['acked_workers'] = commit['workers']
+    state['last_ack_end'] = now
+    state['seq'] = payload['seq']
+    state['failures'] = 0
+    state['baseline_reset'] = False
+    state['system_prev'] = commit['system_prev']
+    state.pop('next_attempt_at', None)
+    state.pop('fingerprint_change', None)
+    state['last_success'] = {'at': now, 'summary': commit['summary']}
+    for path in commit['delete']:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def final_push(directory, context, deadline):
+    """A stopping node's last push (contract s5, "A clean end"): a node push
+    flagged final, from what its last pushing run kept (`context`), without the
+    database, within `deadline` (time.monotonic())."""
+    COLLECTOR.flush(context['dbname'])
+    path = os.path.join(directory, spool.STATE_FILE)
+    with spool.StateLock(directory) as lock:
+        if not lock.acquired:
+            return {'result': 'busy'}
+        state = spool.read_json(path) or {}
+        if not state.get('stream') or 'last_ack_end' not in state:
+            return {'result': 'no_stream'}
+        now = time.time()
+        errors = []
+        server = guard(errors, 'process', server_identity)
+        parts, commit = node_parts(directory, state, now, server, context.get('previous_server'),
+                                   context['data_path'], context['messages_on'], errors)
+        instance = node_instance(context['components'], context['digest'])
+        instance['instance_id'] = context['instance_id']
+        instance['fingerprint_change'] = state.get('fingerprint_change')
+        payload = assemble('node', context['node_id'], state, now, instance, parts, errors, None,
+                           final=True)
+        mark_sent(state, payload, by_cron=False)
+        spool.write_json_atomic(path, state)
+        left = deadline - time.monotonic()
+        if left < 0.5:
+            return {'result': 'no_time'}
+        # requests' timeout applies to the connection and to each read
+        client = fn_client.Client(context['api_url'], context['user_agent'], timeout=left / 2)
+        result = client.push(context['secret'], payload)
+        if not result.ok:
+            return {'result': 'push_failed', 'status': result.status, 'kind': result.kind}
+        apply_ack(state, payload, commit, now)
+        spool.write_json_atomic(path, state)
+        return {'result': 'pushed', 'status': result.status, 'seq': payload['seq']}
