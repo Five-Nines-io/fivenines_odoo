@@ -33,12 +33,15 @@ which Odoo prefixes with the serie) hold the same installed version, and the nex
 
 ## Before publishing
 
-1. Replace the two placeholders with screenshots of the real Fivenines Odoo pages (a dev server
-   with planted data), keeping their file names (or updating `index.html` and the manifest's
-   `images`): `static/description/placeholder_databases.png` (the "Odoo databases" page) and
-   `static/description/placeholder_database.png` (one database's page). Never name a
-   screenshot of ours `..._screenshot.png` unless it should be the big one
-   (`settings_screenshot.png`, the module's real settings screen, is).
+1. Done (2026-11-30): the store page's screenshots are real.
+   - `settings_screenshot.png`: the module's settings screen in Odoo (the big screenshot).
+   - `databases.png`: the Fivenines "Odoo databases" page.
+   - `database.png`: one database's page (acme-production: its KPIs and three 24 h charts).
+
+   The two Fivenines pages come from a fivenines_server development database with demo data, the
+   "Demo" organization, cropped to the page content (no sidebar, no account). Refresh them the
+   same way, keeping the file names, and never name one `..._screenshot.png`: the settings screen
+   stays the big screenshot (a test checks it).
 2. Release (the tag moves the series branches).
 
 ## Publishing (the founder, from Fivenines' odoo.com account)
@@ -54,7 +57,8 @@ which Odoo prefixes with the serie) hold the same installed version, and the nex
 ## Regenerating the images
 
 - `python3 tools/make_icon.py fivenines_monitoring/static/description/icon.png`
-- `python3 tools/make_store_images.py fivenines_monitoring/static/description` (banner and
-  placeholders)
+- `python3 tools/make_store_images.py fivenines_monitoring/static/description` (the banner)
 - `python3 tools/screenshot_settings.py <odoo url> <database> <out.png>` (the settings screen of
   a running Odoo, enrolled to the stub), then downscale to 1600 px wide.
+- `databases.png` and `database.png`: screenshots of the Fivenines pages on a fivenines_server
+  development database with demo data (the "Demo" organization), see "Before publishing".

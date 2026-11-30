@@ -732,8 +732,10 @@ class TestClient(BaseCase):
         self.assertEqual(images[0], 'static/description/banner.png', 'the cover image comes first')
         for image in images + ['static/description/icon.png']:
             self.assertTrue(os.path.isfile(os.path.join(module, image)), image)
-        self.assertFalse([i for i in images if 'placeholder' in i and i.endswith('_screenshot.png')],
-                         'a placeholder must never be the big screenshot')
+        self.assertEqual([i for i in images if i.endswith('_screenshot.png')],
+                         ['static/description/settings_screenshot.png'],
+                         'the settings screen is the only big-screenshot candidate')
+        self.assertFalse([i for i in images if 'placeholder' in i], 'no placeholder ships')
         with open(os.path.join(module, 'static', 'description', 'index.html'), encoding='utf-8') as f:
             page = f.read()
         self.assertEqual([c for c in page if ord(c) > 127], [], 'ASCII only')
