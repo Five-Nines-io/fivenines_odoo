@@ -766,19 +766,28 @@ class TestClient(BaseCase):
         self.assertIsNone(fn_client._retry_after(_Resp()))
 
     def test_store_page_follows_the_store_rules(self):
-        # Value: protects=the Odoo Apps store page stays within the vendor guidelines (no JavaScript, no external link, images from static/description only, the allowed style attributes) and every declared image exists, the cover first; fails_when=an edit adds a link the store cuts, a script it refuses, or a missing image; why_new=#23; seam=none; no_claim=the store's own rendering
+        # Value: protects=the Odoo Apps store page stays within the vendor guidelines (no JavaScript, no external link, images from static/description only, the allowed style attributes) and every declared image exists; the banner (1120x560) is the cover and the only *_screenshot file, so it is also the big screenshot and the store's card; fails_when=an edit adds a link the store cuts, a script it refuses, a missing image, or another *_screenshot file becomes the card; why_new=#23, the 1.7 store images (founder review); seam=none; no_claim=the store's own rendering
         import ast
         import re
         module = os.path.dirname(os.path.dirname(__file__))
         with open(os.path.join(module, '__manifest__.py')) as f:
             manifest = ast.literal_eval(f.read())
         images = manifest['images']
-        self.assertEqual(images[0], 'static/description/banner.png', 'the cover image comes first')
+        # the banner is the cover (the manifest's images, first entry) AND the
+        # only *_screenshot picture: the store shows the first one as the big
+        # screenshot (Apps FAQ) and as the card of "Apps you published"
+        self.assertEqual(images[0], 'static/description/banner_screenshot.png', 'the cover image comes first')
         for image in images + ['static/description/icon.png']:
             self.assertTrue(os.path.isfile(os.path.join(module, image)), image)
-        self.assertEqual([i for i in images if i.endswith('_screenshot.png')],
-                         ['static/description/settings_screenshot.png'],
-                         'the settings screen is the only big-screenshot candidate')
+        description = os.path.join(module, 'static', 'description')
+        self.assertEqual([i for i in images if '_screenshot' in i],
+                         ['static/description/banner_screenshot.png'])
+        self.assertEqual(sorted(f for f in os.listdir(description) if '_screenshot' in f),
+                         ['banner_screenshot.png'], 'no other file can become the card')
+        with open(os.path.join(description, 'banner_screenshot.png'), 'rb') as f:
+            head = f.read(24)
+        self.assertEqual(head[:8], b'\x89PNG\r\n\x1a\n')
+        self.assertEqual((int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')), (1120, 560))
         self.assertFalse([i for i in images if 'placeholder' in i], 'no placeholder ships')
         with open(os.path.join(module, 'static', 'description', 'index.html'), encoding='utf-8') as f:
             page = f.read()
