@@ -19,6 +19,27 @@
     "system",
     "collector_errors"
   ],
+  "dependentRequired": {
+    "node_id": [
+      "push_kind",
+      "attempt"
+    ]
+  },
+  "if": {
+    "properties": {
+      "push_kind": {
+        "const": "full"
+      }
+    },
+    "required": [
+      "push_kind"
+    ]
+  },
+  "then": {
+    "required": [
+      "database_read_at"
+    ]
+  },
   "properties": {
     "schema_version": {
       "type": "integer",
@@ -31,6 +52,19 @@
         "metrics"
       ],
       "description": "A metrics push. Absent means metrics; a paused heartbeat is kind \"heartbeat\" (heartbeat.schema.json)."
+    },
+    "push_kind": {
+      "enum": [
+        "full"
+      ],
+      "description": "revision 5: a full push (from the scheduled action) carries the database blocks. Absent on a revision 4 push, which is a full push. A node push is push_kind \"node\" (push_node.schema.json)"
+    },
+    "node_id": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 32,
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "revision 5 (absent before): this push's node (one spool directory: one machine or container, OS user, temporary directory and PostgreSQL target). The first 32 hex chars of sha256 over the machine-id, the hostname and the spool directory path (which holds the database name). Contract section 5, Multi-node Odoo"
     },
     "sent_at": {
       "type": "number",
@@ -46,6 +80,15 @@
       "type": "integer",
       "minimum": 1,
       "description": "1 + seq of the last ACKNOWLEDGED push; a resend after a lost answer repeats it"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "revision 5: 1 for the first send of this (stream_id, seq), +1 on every resend (each resend is rebuilt with a longer window). A resend whose attempt is higher than the accepted one's carries the accepted counters plus new ones"
+    },
+    "final": {
+      "type": "boolean",
+      "description": "revision 5, optional: true on the last push of a node that stops cleanly (it counted everything up to its end); absent means false. Contract section 5, A clean end"
     },
     "window": {
       "type": "object",
@@ -1135,6 +1178,11 @@
           "minimum": 0
         }
       }
+    },
+    "database_read_at": {
+      "type": "number",
+      "minimum": 0,
+      "description": "revision 5, required with push_kind full: Unix time (seconds) on PostgreSQL's clock (clock_timestamp() in the reading transaction) when the database blocks (crons, database, the instance's database fields) were read; at the push or earlier (at most 60 s) when the scheduled action handed them to this node's next push (the module drops handed blocks past 120 s on its monotonic clock). The server orders the database blocks by it and never stores an older read; it never compares it with sent_at"
     },
     "collector_errors": {
       "type": "array",

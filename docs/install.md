@@ -66,6 +66,15 @@ curl -fsSL .../install.sh | sudo FIVENINES_VERSION=1.1 bash     # a given releas
 | `FIVENINES_ADDONS_DIR=<path>` | `/opt/odoo-addons` | Another addons directory. |
 | `FIVENINES_ODOO_USER=<user>` | the `odoo` service's `User=`, else `odoo` | The user Odoo runs as. |
 
+## Several Odoo nodes on one database
+
+From the module release that sends contract revision 5 (fivenines_odoo #22), each node
+(machine or container) of a database pushes its own figures, named by a `node_id` derived from
+the machine-id and the hostname. Two replicas sharing machine-id AND hostname (a scaled compose
+service with a fixed `hostname:`, host networking): set `FIVENINES_NODE_NAME` (or
+`fivenines_node_name` in `odoo.conf`) to a different value on each. Never share the module's
+spool directory (`/tmp/fivenines-<uid>`) between containers.
+
 ## Why not Odoo's "Import Module" button?
 
 Apps > Import Module comes from `base_import_module`, which only imports data modules (views, data
