@@ -1161,6 +1161,9 @@ class FiveninesMonitor(models.AbstractModel):
     @api.model
     def _fn_collect_database(self):
         cr = self.env.cr
+        # pg_stat_activity is a snapshot taken once per transaction: a long one
+        # (the cron's, a run that waited on the network) would read a stale view
+        cr.execute('SELECT pg_stat_clear_snapshot()')
         cr.execute('SELECT pg_database_size(current_database())')
         size = cr.fetchone()[0]
         cr.execute("""
@@ -1169,7 +1172,7 @@ class FiveninesMonitor(models.AbstractModel):
                    count(*) FILTER (WHERE state = 'idle'),
                    count(*) FILTER (WHERE state IN ('idle in transaction', 'idle in transaction (aborted)')),
                    count(*) FILTER (WHERE wait_event_type = 'Lock'),
-                   EXTRACT(EPOCH FROM max(now() - xact_start)
+                   EXTRACT(EPOCH FROM max(clock_timestamp() - xact_start)
                            FILTER (WHERE state <> 'idle' AND pid <> pg_backend_pid()))
               FROM pg_stat_activity
              WHERE datname = current_database()
@@ -1190,7 +1193,9 @@ class FiveninesMonitor(models.AbstractModel):
                 'idle_in_transaction': idle_tx,
                 'waiting_on_lock': waiting,
             },
-            'longest_transaction_seconds': round(float(longest), 3) if longest is not None else None,
+            # clock_timestamp(), not now() (this transaction's start: a newer
+            # transaction would read negative and the push be refused)
+            'longest_transaction_seconds': round(max(0.0, float(longest)), 3) if longest is not None else None,
             'server_connections_total': server_total,
             'server_max_connections': max_conn,
             'odoo_db_maxconn': tools.config.get('db_maxconn'),
