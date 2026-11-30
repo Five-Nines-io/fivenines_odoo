@@ -682,9 +682,11 @@ scheduled action:
   wall-clock step causes neither a burst nor a silence):
   - the timer pushes when the node's last push is 60 s old, or 90 s when the scheduled action
     itself sent that last push (the scheduled action keeps its node);
-  - the scheduled action pushes a full push at once when the node's last push is 60 s old;
-    otherwise it reads the database blocks and hands them to the node's next push (a file next
-    to `state.json`), which goes out as full within 60 s with `database_read_at` set. Blocks
+  - the scheduled action pushes a full push at once when the node's last push is 60 s old, or
+    when the node's timer is not running (its pusher did not tick in the last 15 s: the
+    fallback); otherwise it reads the database blocks and hands them to the node's next push (a
+    file next to `state.json`), which goes out as full within 60 s with `database_read_at` set.
+    Blocks
     handed more than 120 s before (on the node's monotonic clock) are dropped, never sent: that
     check is the guarantee of freshness (the server never compares `database_read_at`, on
     PostgreSQL's clock, with `sent_at`, on the node's).
@@ -731,9 +733,10 @@ knows the node counted everything up to its end:
 
 - **When.** On the holder's clean exit (its exit path: `atexit`), the holder first waits for
   the node's other counting processes to exit (their own exit flushes their last counters),
-  then reads the spool and sends a node push with `final: true`. All of it is bounded at 5 s
-  (the waiting included, the connection and read timeouts cut to fit) and never holds the
-  shutdown past it: a push that does not fit is not sent.
+  then reads the spool and sends a node push with `final: true`. All of it is bounded at 7 s:
+  the wait at most 5 s (an idle prefork worker sleeps in its 4 s beat before it sees the stop),
+  the push the rest (the connection and read timeouts cut to fit). It never holds the shutdown
+  past it: a push that does not fit is not sent.
 - **Only when the node stops.** If another counting process of the node is still alive at
   the deadline, the node is not stopping (a recycled worker hands over) or not cleanly: the
   holder sends nothing and the next holder goes on with the same stream.
@@ -757,7 +760,7 @@ knows the node counted everything up to its end:
     small file write, and the loss is at most its last 2 s.
   - **A container stop** (Docker, Kubernetes) sends SIGTERM to Odoo, then SIGKILL after the
     grace period (10 s in Docker, 30 s in Kubernetes by default): the final push fits when
-    Odoo's own stop leaves it 5 s.
+    Odoo's own stop leaves it 7 s.
 - **What the server reads.** A node that ended with a final push (no later push of its stream)
   counted its windows whole up to the final push's `window.end`, except at most the gevent
   process's last 2 s. A node that ended without one
@@ -812,9 +815,11 @@ Rule 1 stays per database: the fingerprint and its adoption are the database's. 
 node N whose fingerprint F2 differs from the stored F1:
 
 1. **N is the only live node** (no other node pushed in the last 10 minutes): revision 4's
-   rule on that node. N's last accepted pushes (up to 3) must all share N's identity
-   (`instance.hostname`, `process.pid`, `process.started_at`) and stream: adopt; otherwise
-   `409`.
+   rule. The instance's last accepted pushes (up to 3, whichever node sent them) must all share
+   N's identity (`instance.hostname`, `process.pid`, `process.started_at`) and stream: adopt;
+   otherwise `409`. So N's own pushes are stable too, and a production that went silent (no
+   longer live) but is among the last 3 still says another place used the token: a database
+   restored elsewhere while production is down is proposed, never adopted on silence.
 2. **Several live nodes**: convergence alone decides; the database must move as a whole.
    `web.base.url` is the database's, and every node computes the fingerprint on every run, so
    every real node pushes F2 within a minute or two. A PostgreSQL-level copy on another server
@@ -829,6 +834,13 @@ node N whose fingerprint F2 differs from the stored F1:
    once F2 is adopted, and never on a `409`: the server holds them aside. The module changes
    nothing for that (an acknowledged push moves its baseline, and the held counters are the
    server's). So a copy's pushes never count into production.
+4. **A fleet wholly replaced on a new URL** (every node new: none of them pushed before the
+   change, e.g. a redeploy that recreates every container under new hostnames and changes
+   `web.base.url` at the same time) cannot be told from a copy: only a node the server saw
+   before the change can carry it. It lands as a proposal (pending), never as an adoption. The
+   customer accepts the proposal with "Replaces an existing database" (section 5), which moves
+   it onto the original. Changing the URL before or after the redeploy, not with it, or keeping
+   the nodes known (stable hostnames, `FIVENINES_NODE_NAME`), avoids the proposal.
 
 A move is still never guessed: a production that changes its URL while a copy with the old
 fingerprint lives is proposed, as in revision 4.
@@ -994,8 +1006,9 @@ python3 fivenines_monitoring/tests/stub_server.py --port 8899 \
 ```
 
 It implements sections 3 to 5 (including the 409 rule, copies announced with a secret, pending
-and ignored; revision 5's node pushes and node-aware rules come with the module that sends
-them), validates both bodies against the schemas (422 on drift), and offers test-only
+and ignored; revision 5: node pushes validated against `push_node.schema.json`, rule 1 under
+several nodes with its held pushes, `converge_after` in its state), validates the bodies against
+the schemas (422 on drift), and offers test-only
 endpoints on loopback: `GET /_stub/state`, `POST /_stub/revoke {"instance_id"}`,
 `POST /_stub/revoke_key {"key"}`, `POST /_stub/fail {"status", "count", "path", "retry_after"}`,
 `POST /_stub/accept {"instance_id"}` (Monitor a pending database),
@@ -1035,7 +1048,7 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
 - **v1, revision 4** (module 1.3, fivenines_odoo #20; no wire change): uninstalling wipes the
   module's parameters, its stored key and the host's `state.json` (section 8); a key saved on a
   `revoked` database re-enrolls (`manual`).
-- **v1, revision 5** (multi-node, fivenines_odoo #22, fivenines_server #2631; additive,
+- **v1, revision 5** (module 1.6, multi-node, fivenines_odoo #22, fivenines_server #2631; additive,
   `schema_version` stays `1`): every push names its node (`node_id`); every node pushes its own
   spool once a minute from one elected process (a node push, `push_kind: "node"`,
   `push_node.schema.json`, without the database blocks), and the scheduled action's push is the

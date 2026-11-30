@@ -531,6 +531,50 @@ print(json.dumps({'errors': snap['logs']['levels']['ERROR'], 'message': entry['l
 
 
 @tagged('post_install', '-at_install', 'fivenines')
+class TestNode(BaseCase):
+
+    def test_node_id(self):
+        # Value: protects=node_id is 32 hex chars of a one-way hash over the machine-id, the hostname and the spool directory, the same in every process of a node and different when any of the three differs (replicas from one image with a baked machine-id are told apart by their hostnames); fails_when=two replicas share one node_id, a raw hostname leaks, or a node's processes disagree; why_new=#22 (contract revision 5); seam=machine-id and hostname passed in; no_claim=none
+        from ..lib import node as fn_node
+        base = fn_node.current_node_id('/tmp/s/db-1', machine_id='m' * 32, hostname='web-1')
+        self.assertRegex(base, r'^[0-9a-f]{32}$')
+        self.assertEqual(base, fn_node.current_node_id('/tmp/s/db-1', machine_id='m' * 32, hostname='web-1'))
+        self.assertEqual(base, fn_node.node_id('m' * 32, 'web-1', '/tmp/s/db-1'))
+        for other in (fn_node.current_node_id('/tmp/s/db-1', machine_id='m' * 32, hostname='web-2'),
+                      fn_node.current_node_id('/tmp/s/db-1', machine_id='n' * 32, hostname='web-1'),
+                      fn_node.current_node_id('/tmp/s/db-2', machine_id='m' * 32, hostname='web-1'),
+                      fn_node.current_node_id('/tmp/s/db-1', node_name='replica-2')):
+            self.assertNotEqual(base, other)
+        self.assertNotIn('web-1', base)
+        self.assertEqual(fn_node.current_node_id('/tmp/s/db-1', node_name='r', machine_id='a', hostname='b'),
+                         fn_node.current_node_id('/tmp/s/db-1', node_name='r', machine_id='c', hostname='d'))
+
+    def test_machine_id_falls_back(self):
+        # Value: protects=the machine-id is /etc/machine-id, else /var/lib/dbus/machine-id, else empty (official Docker images have none); fails_when=a missing or empty file raises or is used; why_new=#22; seam=paths passed in; no_claim=none
+        from ..lib import node as fn_node
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        empty, dbus = os.path.join(tmp, 'empty'), os.path.join(tmp, 'dbus')
+        open(empty, 'w').close()
+        with open(dbus, 'w') as f:
+            f.write('abc123\n')
+        self.assertEqual(fn_node.read_machine_id((os.path.join(tmp, 'none'), empty, dbus)), 'abc123')
+        self.assertEqual(fn_node.read_machine_id((os.path.join(tmp, 'none'), empty)), '')
+
+    def test_mono_age(self):
+        # Value: protects=the pace's age on the monotonic clock: a fresh stamp reads ~0 (never "long ago" because of the millisecond rounding), a stamp from another boot or a missing one reads as None (long ago); fails_when=a node pushes twice at once or stays silent after a reboot; why_new=#22 (found by the tick test); seam=stamps built by hand; no_claim=none
+        from ..lib import node as fn_node
+        stamp = fn_node.mono_stamp()
+        stamp['mono'] += 0.0004  # rounded up
+        self.assertLess(fn_node.mono_age(stamp), 1)
+        stamp['mono'] -= 61
+        self.assertGreaterEqual(fn_node.mono_age(stamp), 60)
+        self.assertIsNone(fn_node.mono_age(dict(stamp, boot='other')))
+        self.assertIsNone(fn_node.mono_age(None))
+        self.assertIsNone(fn_node.mono_age({'mono': time.monotonic() + 3600, 'boot': stamp['boot']}))
+
+
+@tagged('post_install', '-at_install', 'fivenines')
 class TestSpool(BaseCase):
 
     def setUp(self):

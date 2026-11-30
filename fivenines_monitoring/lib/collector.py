@@ -396,6 +396,11 @@ class Collector:
         # thread before the workers are forked. Set by the Odoo model.
         self.ignore_pid = None
         self.werkzeug_capture = None  # 'native' | 'forced' | 'disabled'
+        self.flush_interval = FLUSH_INTERVAL  # 2 s in the gevent process (set by the model)
+        # called once in each process whose flusher starts (the model starts the
+        # node's pusher thread there: prefork workers inherit a registry loaded
+        # in the master, so they never run its hooks)
+        self.on_process_start = None
         self._reset_process()
         if hasattr(os, 'register_at_fork'):
             os.register_at_fork(after_in_child=self._reset_process)
@@ -433,9 +438,15 @@ class Collector:
             self._thread = threading.Thread(
                 target=self._run, name='fivenines.flusher', daemon=True)
             self._thread.start()
+            hook = self.on_process_start
+            if hook is not None:
+                try:
+                    hook()
+                except Exception:  # noqa: BLE001 - never break the logging path
+                    pass
 
     def _run(self):
-        while not self._stop.wait(FLUSH_INTERVAL):
+        while not self._stop.wait(self.flush_interval):
             if self._pid != os.getpid():
                 return
             try:
