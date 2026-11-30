@@ -20,6 +20,7 @@ from ..models.node_pusher import PUSHER, NodePusher
 from .stub_server import load_schema, validate
 from .test_push import FiveninesCase
 
+NOT_OURS = 4194301  # a pid that cannot be ours (Odoo is pid 1 in Docker)
 DATABASE_FIELDS = ('database', 'database_uuid', 'base_url', 'odoo_stage', 'urls', 'odoo_version',
                    'odoo_serie', 'odoo_version_info', 'edition', 'module_version', 'python_version')
 
@@ -214,7 +215,7 @@ class TestNodePushes(FiveninesCase, TransactionCase):
         other = '0' * 32
         stored = json.loads(fm.icp_get(self.icp, fm.P_SERVER))
         self.assertEqual(set(stored['nodes']), {self.node_id()})
-        stored['nodes'] = {other: {'pid': 1, 'started_at': 1.0, 'mode': 'prefork', 'at': 1}}
+        stored['nodes'] = {other: {'pid': NOT_OURS, 'started_at': 1.0, 'mode': 'prefork', 'at': 1}}
         fm.icp_set(self.icp, fm.P_SERVER, json.dumps(stored))
         self.run_push()
         self.assertEqual([e['type'] for e in self.last_payload()['events']
@@ -222,7 +223,7 @@ class TestNodePushes(FiveninesCase, TransactionCase):
         stored = json.loads(fm.icp_get(self.icp, fm.P_SERVER))
         self.assertEqual(set(stored['nodes']), {other, self.node_id()})
         # this node restarted: its own previous identity differs
-        stored['nodes'][self.node_id()]['pid'] = 1
+        stored['nodes'][self.node_id()]['pid'] = NOT_OURS
         fm.icp_set(self.icp, fm.P_SERVER, json.dumps(stored))
         self.run_push()
         self.assertIn('server_restart', [e['type'] for e in self.last_payload()['events']])
@@ -234,7 +235,7 @@ class TestNodePushes(FiveninesCase, TransactionCase):
         fm.icp_set(self.icp, fm.P_SERVER, json.dumps(server, sort_keys=True))
         self.run_push()
         self.assertNotIn('server_restart', [e['type'] for e in self.last_payload()['events']])
-        fm.icp_set(self.icp, fm.P_SERVER, json.dumps(dict(server, pid=1), sort_keys=True))
+        fm.icp_set(self.icp, fm.P_SERVER, json.dumps(dict(server, pid=NOT_OURS), sort_keys=True))
         self.run_push()
         self.assertIn('server_restart', [e['type'] for e in self.last_payload()['events']])
 
