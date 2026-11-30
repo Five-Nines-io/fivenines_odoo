@@ -68,7 +68,7 @@ curl -fsSL .../install.sh | sudo FIVENINES_VERSION=1.1 bash     # a given releas
 
 ## Several Odoo nodes on one database
 
-From the module release that sends contract revision 5 (fivenines_odoo #22), each node
+From module 1.6 (contract revision 5, fivenines_odoo #22), each node
 (machine or container) of a database pushes its own figures, named by a `node_id` derived from
 the machine-id and the hostname. Two replicas sharing machine-id AND hostname (a scaled compose
 service with a fixed `hostname:`, host networking): set `FIVENINES_NODE_NAME` (or
