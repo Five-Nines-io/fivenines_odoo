@@ -11,7 +11,7 @@ odoo.com account. Nothing here publishes anything by itself.
 | Layout | Each module in its own folder at the repository root (a manifest at the root itself gives "No module found"). Ours: `fivenines_monitoring/` at the root. | [forum](https://www.odoo.com/forum/help-1/repository-module-odoo-apps-260555), [example PR](https://github.com/buya-v/asla_odoo_client/pull/6) |
 | Version | "should include the Odoo version and follow major-minor-bugfix semantics (e.g. 10.0.1.1.3)"; "any error will unpublish all the modules from your repository". Our tree keeps `x.y`; each series branch carries `<serie>.x.y` (below). | [Vendor guidelines](https://apps.odoo.com/apps/vendor-guidelines), "Application Manifest" |
 | Description | `static/description/index.html`: no JavaScript, Bootstrap classes, only the color, font-\*, margin-\*, padding-\* and border-\* attributes, images from `static/description` (PNG, GIF, JPEG), every other external link invalidated, in English. The manifest's `website` key carries fivenines.io. | [Vendor guidelines](https://apps.odoo.com/apps/vendor-guidelines), [Apps FAQ](https://apps.odoo.com/apps/faq) |
-| Images | The cover image (thumbnail) is the manifest's `images` key (first entry); the first picture whose name ends with `_screenshot` is shown as the big screenshot. The icon is `static/description/icon.png`. | [Apps FAQ](https://apps.odoo.com/apps/faq) |
+| Images | The cover image (thumbnail) is the manifest's `images` key (first entry); "the first picture with a name ending with '_screenshot' will be selected and displayed as big screenshot". The icon is `static/description/icon.png`. Not in the FAQ, seen on our listing (2026-11-30): the card of "Apps you published" also shows the first `_screenshot` picture, cropped. So the banner is both: `banner_screenshot.png`, first in `images`, and the only `_screenshot` file (a test checks it). | [Apps FAQ](https://apps.odoo.com/apps/faq), our 19.0 listing |
 | License | The `license` key is mandatory (default "Other Proprietary"); LGPL-3 is the recommended open-source license. Without a price, the app is free. | [Vendor guidelines](https://apps.odoo.com/apps/vendor-guidelines), [Apps FAQ](https://apps.odoo.com/apps/faq) |
 | Deploy on Odoo.sh | Shown by default on a free app, with nothing in the manifest (no official page states it; an accepted forum answer does, and listed free apps show it). | [forum](https://www.odoo.com/forum/help-1/information-in-manifest-for-module-on-appsodoocom-233931) |
 | Odoo Online | Not supported: it installs no third-party module. | issue #23 |
@@ -33,15 +33,19 @@ which Odoo prefixes with the serie) hold the same installed version, and the nex
 
 ## Before publishing
 
-1. Done (2026-11-30): the store page's screenshots are real.
-   - `settings_screenshot.png`: the module's settings screen in Odoo (the big screenshot).
+1. Done (2026-11-30): the store page's images are real.
+   - `banner_screenshot.png` (1120x560): the cover, the big screenshot and the card. The
+     marketing pages' gradient, the Fivenines mark, the words and `databases.png` in a window
+     (module 1.7, the founder's choice "B").
+   - `settings.png`: the module's settings screen in Odoo, with real figures (a push that
+     counted requests and workers), cropped to the form.
    - `databases.png`: the Fivenines "Odoo databases" page.
    - `database.png`: one database's page (acme-production: its KPIs and three 24 h charts).
 
    The two Fivenines pages come from a fivenines_server development database with demo data, the
    "Demo" organization, cropped to the page content (no sidebar, no account). Refresh them the
-   same way, keeping the file names, and never name one `..._screenshot.png`: the settings screen
-   stays the big screenshot (a test checks it).
+   same way, keeping the file names, and never name another file `..._screenshot.png`: the banner
+   stays the cover, the big screenshot and the card (a test checks it).
 2. Release (the tag moves the series branches).
 
 ## Publishing (the founder, from Fivenines' odoo.com account)
@@ -57,8 +61,12 @@ which Odoo prefixes with the serie) hold the same installed version, and the nex
 ## Regenerating the images
 
 - `python3 tools/make_icon.py fivenines_monitoring/static/description/icon.png`
-- `python3 tools/make_store_images.py fivenines_monitoring/static/description` (the banner)
+- `tools/render_banner.sh` (the banner, `banner_screenshot.png`): renders
+  `tools/store_banner/banner.html` in headless Chrome at 1120x560, scale 1, with `databases.png`
+  in its window. Needs google-chrome or chromium and the network (Inter from Google Fonts).
+  Rebuild it after `databases.png` changes.
 - `python3 tools/screenshot_settings.py <odoo url> <database> <out.png>` (the settings screen of
-  a running Odoo, enrolled to the stub), then downscale to 1600 px wide.
+  a running Odoo enrolled to the stub, after real traffic and a push that counted it, so "Last
+  push" reads requests and workers), then crop to the form and downscale to 1600 px wide.
 - `databases.png` and `database.png`: screenshots of the Fivenines pages on a fivenines_server
   development database with demo data (the "Demo" organization), see "Before publishing".
