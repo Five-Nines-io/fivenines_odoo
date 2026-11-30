@@ -71,18 +71,24 @@ code, and this module is mostly Python (the collector, the scheduled push).
 
 ### Odoo.sh
 
-Add this repository as a Git submodule of your Odoo.sh repository, pinned to a release tag (the
-same tree works on every Odoo version, so the tag does not depend on your branch's version):
+From the Odoo Apps store: open
+[apps.odoo.com/apps/modules/fivenines_monitoring](https://apps.odoo.com/apps/modules/fivenines_monitoring)
+(this address serves the store's latest series; pick your Odoo version on the page) and click
+"Deploy on Odoo.sh", then choose your project and branch. Install the module and paste the key in
+each branch (production, staging, development) you want to monitor. See "Odoo.sh notes" below.
+
+Or, as a fallback, add this repository as a Git submodule of your Odoo.sh repository, pinned to a
+release tag (the same tree works on every Odoo version, so the tag does not depend on your
+branch's version):
 
 ```sh
 git submodule add https://github.com/Five-Nines-io/fivenines_odoo.git fivenines_odoo
-git -C fivenines_odoo checkout v1.0        # the latest release tag (see the Releases page)
+git -C fivenines_odoo checkout v1.7        # the latest release tag (see the Releases page)
 git add .gitmodules fivenines_odoo && git commit -m "Add Fivenines Monitoring" && git push
 ```
 
-Odoo.sh adds the submodule to the addons path. Install the module and paste the key in each
-branch (production, staging, development) you want to monitor. To upgrade, check out the newer
-tag in the submodule, commit and push; Odoo.sh updates the module. See "Odoo.sh notes" below.
+Odoo.sh adds the submodule to the addons path. To upgrade, check out the newer tag in the
+submodule, commit and push; Odoo.sh updates the module.
 
 ### Upgrading
 
@@ -205,6 +211,9 @@ would be refused by the other series, and Odoo 16 never runs the migrations of a
    GitHub release marked latest, so the link above serves it at once. It then moves the Odoo
    Apps store branches `16.0` to `20.0` to the tag (one version-only commit per series, a
    fast-forward; see [docs/apps-store.md](docs/apps-store.md)).
+3. Bump fivenines_server's `Odoo::ModuleRelease::TAG` (`app/services/odoo/module_release.rb`) to
+   the new tag, with its spec (`spec/services/odoo/module_release_spec.rb`): the add flow's
+   Odoo.sh submodule fallback is pinned to it.
 
 To check a zip locally: `tools/build_zip.sh HEAD dist`, then
 `tools/check_release_zip.sh dist/fivenines_monitoring.zip <new database> <python> <odoo-bin>
