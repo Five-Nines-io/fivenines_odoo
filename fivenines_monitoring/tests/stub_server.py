@@ -69,6 +69,12 @@ def validate(value, schema, path='$'):
             return ['%s: expected %s, got %s' % (path, '/'.join(types), type(value).__name__)]
     if 'enum' in schema and value not in schema['enum']:
         errors.append('%s: %r not in %r' % (path, value, schema['enum']))
+    if 'const' in schema and value != schema['const']:
+        errors.append('%s: %r is not %r' % (path, value, schema['const']))
+    if 'if' in schema and not validate(value, schema['if'], path):
+        errors.extend(validate(value, schema.get('then', {}), path))
+    elif 'if' in schema:
+        errors.extend(validate(value, schema.get('else', {}), path))
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if 'minimum' in schema and value < schema['minimum']:
             errors.append('%s: %r < minimum %r' % (path, value, schema['minimum']))
@@ -85,6 +91,9 @@ def validate(value, schema, path='$'):
         for key in schema.get('required', []):
             if key not in value:
                 errors.append('%s: missing %r' % (path, key))
+        for key, needed in schema.get('dependentRequired', {}).items():
+            if key in value:
+                errors.extend('%s: %r needs %r' % (path, key, k) for k in needed if k not in value)
         props = schema.get('properties', {})
         for key, sub in props.items():
             if key in value:

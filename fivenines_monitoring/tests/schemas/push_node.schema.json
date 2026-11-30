@@ -67,6 +67,10 @@
       "minimum": 1,
       "description": "revision 5: 1 for the first send of this (stream_id, seq), +1 on every resend (each resend is rebuilt with a longer window). A resend whose attempt is higher than the accepted one's carries the accepted counters plus new ones"
     },
+    "final": {
+      "type": "boolean",
+      "description": "revision 5, optional: true on the last push of a node that stops cleanly (it counted everything up to its end); absent means false. Contract section 5, A clean end"
+    },
     "window": {
       "type": "object",
       "required": [

@@ -788,7 +788,7 @@ class TestClient(BaseCase):
         # Value: protects=the revision 5 node push shares every block with the full push (same fields, same rules) and only drops the database blocks, which a full push keeps; fails_when=one schema is edited without the other, or a node push could carry or require crons/database; why_new=#22 (contract revision 5); seam=none; no_claim=the server's own validation
         from .stub_server import load_schema, validate
         full, node = load_schema('push_payload.schema.json'), load_schema('push_node.schema.json')
-        for block in ('schema_version', 'sent_at', 'stream_id', 'seq', 'attempt', 'window', 'process',
+        for block in ('schema_version', 'sent_at', 'stream_id', 'seq', 'attempt', 'final', 'window', 'process',
                       'events', 'http', 'logs', 'system', 'collector_errors'):
             self.assertEqual(node['properties'][block], full['properties'][block], block)
         self.assertEqual(node['properties']['instance']['properties'], full['properties']['instance']['properties'])
@@ -805,6 +805,17 @@ class TestClient(BaseCase):
         for bad in ('ODOO-WEB-1', 'odoo-web-1', '0' * 31, '0' * 33):
             self.assertNotEqual(validate(dict(body, node_id=bad), node), [], bad)
         self.assertNotEqual(validate(dict(body, push_kind='full'), node), [])
+        # a revision 5 full push never arrives half-tagged (dependentRequired, if/then)
+        with open(os.path.join(examples, 'push_rev5_full.json'), encoding='utf-8') as f:
+            rev5 = json.load(f)
+        with open(os.path.join(examples, 'push_full.json'), encoding='utf-8') as f:
+            rev4 = json.load(f)
+        self.assertEqual(validate(rev4, full), [])
+        self.assertEqual(validate(dict(rev5, final=True), full), [])
+        for drop in ('push_kind', 'attempt', 'database_read_at'):
+            self.assertNotEqual(validate({k: v for k, v in rev5.items() if k != drop}, full), [], drop)
+        self.assertNotEqual(validate(dict(rev4, push_kind='full'), full), [])  # without database_read_at
+        self.assertNotEqual(validate(dict(rev5, final='yes'), full), [])
 
     def test_no_lone_surrogates_on_the_wire(self):
         # Value: protects=every string the module sends is valid Unicode: lone surrogates (surrogateescape-decoded bytes in a log message or a path) become U+FFFD, a valid pair is kept, keys included; fails_when=json.dumps emits \\udc80 escapes that strict parsers (the server) refuse with a 400 on every push; why_new=#11; seam=none; no_claim=other serializers

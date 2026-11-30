@@ -327,11 +327,12 @@ and dedups on `(node_id, stream_id, seq)` (section 5, "Streams per node").
 | `schema_version` | int | `1` |
 | `kind` | string | `metrics`. |
 | `push_kind` | string | Revision 5: `full` or `node` (above). Absent: a full push from a revision 4 module. |
-| `node_id` | string | Revision 5: 32 lowercase hex chars naming the node (section 5, "Multi-node Odoo"). Absent: a revision 4 module. |
+| `node_id` | string | Revision 5: 32 lowercase hex chars naming the node (section 5, "Multi-node Odoo"). Absent: a revision 4 module. A body with `node_id` also carries `push_kind` and `attempt` (the schema requires them): a revision 5 body never arrives half-tagged. |
 | `sent_at` | float | When the payload was built. |
 | `stream_id` | string | See above. |
 | `seq` | int >= 1 | See above. |
 | `attempt` | int >= 1 | Revision 5: `1` for the first send of this `(stream_id, seq)`, `+1` on each resend (see above). Absent: a revision 4 module. |
+| `final` | bool | Revision 5, optional: `true` on the last push of a node that stops cleanly (section 5, "A clean end"). Absent means `false`. |
 | `window.start` / `window.end` / `window.seconds` | float | Counter window. |
 | `window.baseline_reset` | bool | See above. |
 | `instance` | object | The enrollment `instance` object (section 3), plus `instance_id` and `fingerprint_change`. |
@@ -342,7 +343,7 @@ and dedups on `(node_id, stream_id, seq)` (section 5, "Streams per node").
 | `crons` | object or null | Scheduled actions (gauge). |
 | `database` | object or null | PostgreSQL (gauge). |
 | `system` | object or null | Host and container (gauge). |
-| `database_read_at` | float | Revision 5, full push: when the database blocks were read. Equal to `sent_at`, or earlier (at most 60 s) when the scheduled action handed them to its node's next push (section 5, "The push model"). |
+| `database_read_at` | float | Revision 5, required on a full push that says `push_kind: "full"`: when the database blocks were read, on PostgreSQL's clock (`clock_timestamp()` in the reading transaction), so every node reads one clock. At the push, or earlier (at most 60 s) when the scheduled action handed them to its node's next push (section 5, "The push model"). The server orders the database blocks by it and takes it as the read time of `crons`; it ignores (reads as absent) database blocks whose `sent_at - database_read_at` is over 120 s. |
 | `collector_errors` | array | `{collector, type, message}` for each collector that failed (its block is then `null` or partial). `message` is at most 200 chars. |
 
 `instance.fingerprint_change` is `null`, or `"base_url_changed"` on every push from the moment
@@ -648,11 +649,10 @@ What happens to the node and its stream:
 | Kubernetes pod replaced (rollout, eviction; a Deployment) | new (new pod name), the old one ages out; same for a StatefulSet pod (`odoo-0`) | new |
 | Odoo.sh rebuild | new container: same node if Odoo.sh keeps the hostname, else a new node and the old one ages out (to be confirmed by the Odoo.sh test); both are handled | new |
 | Two containers from one image with a baked machine-id | two nodes: their hostnames differ (container ids, pod names) | one each |
-| Two replicas with the same machine-id AND the same hostname (a compose `hostname:` on a scaled service, host networking) | one `node_id` for two spools: a collision. The server detects it ("Streams per node") and warns; the fix is `FIVENINES_NODE_NAME` per replica, or distinct hostnames | one each |
+| Two replicas with the same machine-id AND the same hostname (a compose `hostname:` on a scaled service, host networking) | one `node_id` for two spools: a collision. The server detects it ("Streams per node"); the fix is `FIVENINES_NODE_NAME` per replica (`docs/install.md`), or distinct hostnames | one each |
 
-A node ages out after 10 minutes without an accepted push: its stream ends, its gauges leave
-the database page (kept in the history). "Stopped sending" stays per database: no push at all
-from any node.
+A node ages out after 10 minutes without an accepted push: its stream ends and its gauges are
+no longer current. "Stopped sending" stays per database: no push at all from any node.
 
 #### The push model
 
@@ -670,6 +670,10 @@ scheduled action:
   the answer in another short transaction (a slow Fivenines never holds a transaction open).
   It uses the process's connection pool; only a process that loaded the database (served it
   once) takes part, so a node that never served the database pushes nothing until it does.
+  Outside any request nothing refreshes the process's caches, so before each run the thread
+  calls `registry.check_signaling()` and reads `web.base.url` (and the other fingerprint
+  parameters) with a direct SQL query, never through the ORM cache: a stale cache would push
+  the old URL and fingerprint.
 - **The scheduled action is kept**, one run per minute for the whole database: its run makes
   the node it runs on push a full push (the database blocks). It is also the fallback when a
   node's timer is not running.
@@ -681,8 +685,10 @@ scheduled action:
   - the scheduled action pushes a full push at once when the node's last push is 60 s old;
     otherwise it reads the database blocks and hands them to the node's next push (a file next
     to `state.json`), which goes out as full within 60 s with `database_read_at` set. Blocks
-    older than 120 s are dropped, never sent.
-  - "Send now" pushes at once (an administrator's click).
+    handed more than 120 s before (node clock) are dropped, never sent; the server's own
+    120 s check on `database_read_at` is the safety net.
+  - "Send now" pushes at once (an administrator's click), and a node that stops cleanly sends
+    its final push (below), whatever the pacing.
 - **What the timer obeys.** The push job's `active` flag (neutralization or an administrator
   deactivating it stops the timers too), Pause (only the scheduled action sends the heartbeat),
   and the database's status: while pending, ignored, revoked, `copy_needs_key` or
@@ -713,7 +719,47 @@ Per mode:
 So the server gets, per database and minute, one push per live node, one of which is full.
 When no full push arrives for 5 minutes while node pushes keep arriving, the scheduled actions
 of the database are not running (cron threads saturated or off, the job deactivated): the
-server says so on the database page, and reads the last `crons` block as stale, never as fine.
+server carries it on its existing not-reporting alert and reads the last `crons` block as stale,
+never as fine.
+
+#### A clean end
+
+When a node stops cleanly, its pusher sends a last push flagged `final: true`, so the server
+knows the node counted everything up to its end:
+
+- **When.** On the holder's clean exit (its exit path: `atexit`), the holder first waits for
+  the node's other counting processes to exit (their own exit flushes their last counters),
+  then reads the spool and sends a node push with `final: true`. All of it is bounded at 5 s
+  (the waiting included, the connection and read timeouts cut to fit) and never holds the
+  shutdown past it: a push that does not fit is not sent.
+- **Only when the node stops.** If another counting process of the node is still alive at
+  the deadline, the node is not stopping (a recycled worker hands over) or not cleanly: the
+  holder sends nothing and the next holder goes on with the same stream.
+- **No database access.** Odoo closes its connections while it stops, so the final push uses
+  what the holder's last run kept in memory (the secret, the instance id, the fingerprint and
+  its components, the endpoint) and records its answer in `state.json` only. It is never sent
+  while the database is pending, ignored, revoked, `copy_needs_key` or `enrollment_refused`,
+  nor while paused.
+- **How the holder gets the signal:**
+  - **prefork**: the master's first SIGTERM is a graceful stop: it SIGKILLs the gevent process,
+    then sends SIGINT to every HTTP and cron worker, whose loop ends after its current request;
+    the worker then exits normally (`sys.exit`), which runs the exit path. A worker's own
+    SIGTERM is the default action (instant death: no final push), and so is a second signal to
+    the master (a forced stop).
+  - **threaded**: SIGTERM ends the server's main loop (Odoo's handler), Odoo stops and the
+    process exits normally, running the exit path. A second signal forces the exit
+    (`os._exit`): no final push.
+  - **gevent**: the long-polling process is never the holder; Odoo SIGKILLs it at the start of
+    a graceful stop, so its counters since its last flush (10 s at most) are not in the final
+    push.
+  - **A container stop** (Docker, Kubernetes) sends SIGTERM to Odoo, then SIGKILL after the
+    grace period (10 s in Docker, 30 s in Kubernetes by default): the final push fits when
+    Odoo's own stop leaves it 5 s.
+- **What the server reads.** A node that ended with a final push (no later push of its stream)
+  counted its windows whole up to the final push's `window.end`. A node that ended without one
+  (aged out, or a new stream on the node after a crash, a SIGKILL, a forced stop) is unproven
+  for its last period: from its last accepted `window.end` to its end. A final push followed by
+  another push of the same stream is a handover, not an end: the node goes on.
 
 #### What the server keeps per node and per database
 
@@ -723,14 +769,17 @@ server says so on the database page, and reads the last `crons` block as stale, 
   `server_restart` compares with that node's last acknowledged identity (the module keeps one
   per node, in the database, written only on a restart).
 - **Per database**: `crons`, `database` (PostgreSQL, size) and the instance's database fields,
-  from the newest full push by arrival on the server (not by `sent_at`: the nodes' clocks may
-  differ). They are gauges of one PostgreSQL: never summed, never keyed by node.
+  from the full push with the newest `database_read_at` (PostgreSQL's clock, one clock for every
+  node; never `sent_at`, the nodes' clocks may differ). A revision 4 full push counts as read at
+  its arrival. Blocks with `sent_at - database_read_at` over 120 s are ignored (read as absent).
+  They are gauges of one PostgreSQL: never summed, never keyed by node.
 - **Totals and percentiles**: the database's requests and errors are the sum over its nodes;
   its p95 comes from the `latency_histogram`s summed over the nodes (same bounds on every node),
   never from averaging the nodes' percentiles.
 - **Window-gated verdicts** (the 5xx share, the p95 threshold, the error spike) are given over
   the nodes that counted the window whole; a node that aged out or whose stream ended no longer
-  holds a window open.
+  holds a window open. A node that ended with a final push counted its last windows whole; one
+  that ended without is unproven for its last period ("A clean end").
 
 #### Streams per node
 
@@ -739,13 +788,14 @@ server says so on the database page, and reads the last `crons` block as stale, 
   per stream the last accepted `seq` and `window.end`.
 - **A new stream on a known node ends the old one at once**: an accepted push whose
   `stream_id` differs from the node's current stream (it carries `window.baseline_reset:
-  true`) closes the old stream. Its windows are whole up to its last accepted `window.end`, and
-  nothing more is expected from it (whatever it did not send was lost with its spool). This
+  true`) closes the old stream. Nothing more is expected from it: its windows are whole up to
+  its last accepted `window.end` if that push was final, and unproven for its last period
+  otherwise (whatever it did not send was lost with its spool). This
   shortens the pause after a reboot or a container restart to one push.
 - **A collision**: an ended stream that pushes again on the same node means two spools share one
   `node_id` (above). The server accepts the push (its counters add up, as in revision 4), stamps
-  the node as shared, stops ending streams on that node for 24 hours and names the fix on the
-  database page. Likewise one `stream_id` under two `node_id`s (a spool directory shared or
+  the node as shared and stops ending streams on that node for 24 hours. What it shows is the
+  server's choice; the fix is `FIVENINES_NODE_NAME` per replica (`docs/install.md`). Likewise one `stream_id` under two `node_id`s (a spool directory shared or
   copied between containers, see "Do not share a spool directory").
 - **Upgrade**: a stream first seen without a `node_id` (revision 4) is adopted by the first
   node that pushes it with one: same stream, no reset, dedup continues.
@@ -755,25 +805,27 @@ server says so on the database page, and reads the last `crons` block as stale, 
 Rule 1 stays per database: the fingerprint and its adoption are the database's. A push from
 node N whose fingerprint F2 differs from the stored F1:
 
-1. N must be a stable place: N's last accepted pushes (up to 3) all share N's identity
-   (`instance.hostname`, `process.pid`, `process.started_at`) and stream. Otherwise `409`.
-2. When N is the only live node (no other node pushed in the last 10 minutes): adopt. This is
-   revision 4's rule on one node.
-3. With other live nodes, the database must move as a whole. `web.base.url` is the database's,
-   and every node computes the fingerprint on every run, so every real node pushes F2 within a
-   minute or two. A PostgreSQL-level copy on another server is a new node of the same instance
-   until its fingerprint differs: then it alone pushes F2. So the server accepts N's push (200,
-   F1 still stored) and:
+1. **N is the only live node** (no other node pushed in the last 10 minutes): revision 4's
+   rule on that node. N's last accepted pushes (up to 3) must all share N's identity
+   (`instance.hostname`, `process.pid`, `process.started_at`) and stream: adopt; otherwise
+   `409`.
+2. **Several live nodes**: convergence alone decides; the database must move as a whole.
+   `web.base.url` is the database's, and every node computes the fingerprint on every run, so
+   every real node pushes F2 within a minute or two. A PostgreSQL-level copy on another server
+   is a new node of the same instance until its fingerprint differs: then it alone pushes F2.
+   So the server:
    - adopts F2 once every node that was live when the first F2 push arrived has pushed F2 too
      (a node that ages out meanwhile no longer counts);
-   - answers `409` to every F2 push from then on if any node pushes F1 more than 120 s after
+   - answers `409` to every F2 push from then on if any node pushes F1 more than 300 s after
      that first F2 push (two live places: the F2 side announces itself as a copy, and lands
      pending).
+3. **While F2 is pending**, its pushes are acknowledged (`200`), but their counters count only
+   once F2 is adopted, and never on a `409`: the server holds them aside. The module changes
+   nothing for that (an acknowledged push moves its baseline, and the held counters are the
+   server's). So a copy's pushes never count into production.
 
-   Until then a copy's pushes count into the instance, at most 2 minutes, like the pushes of a
-   copy with an equal fingerprint in revision 4. A move is still never guessed: a production
-   that changes its URL while a copy with the old fingerprint lives is proposed, as in
-   revision 4.
+A move is still never guessed: a production that changes its URL while a copy with the old
+fingerprint lives is proposed, as in revision 4.
 
 `fingerprint_change` is sent by the node whose run adopted the change (the others find the
 stored fingerprint already equal). Revision 4 pushes (no `node_id`) count as one node, `null`,
@@ -804,13 +856,15 @@ gets its token back).
 
 - At most **16 live nodes** per database. Past it, the server still accepts every push (a `4xx`
   would make the module back off and grow its windows forever): the 17th node and later are
-  untracked. Their counters count into the database's totals, but they get no per-node gauges,
-  no window-gated verdict waits for them, and the database page says "N nodes over the 16
-  tracked". An untracked node becomes tracked when a tracked one ages out.
+  untracked. Their counters count into the database's totals, but they get no per-node gauges
+  and no window-gated verdict waits for them. An untracked node becomes tracked when a tracked
+  one ages out.
 - The stream bound is per node: the live stream and the last ended one, so 32 at 16 nodes, plus
   up to 8 streams without a `node_id` (revision 4 modules). It no longer thrashes past a flat
   20.
-- One push per node per minute; a node pushing more often than 3 times a minute may get `429`.
+- The rate limit is per secret (the server cannot read `node_id` before inflating the body):
+  about 300 requests a minute, far above 16 nodes pushing once a minute. Past it, `429` with
+  `Retry-After` (section 4).
 
 #### Do not share a spool directory
 
@@ -818,7 +872,7 @@ Never point several containers at one spool directory (a volume mounted in each)
 per node: `process_alive` checks pids, which differ per pid namespace, so the live workers of
 the other containers would read as dead, their files would be deleted and their baselines
 dropped, and every push would resend each worker's whole cumulative history. The server sees it
-as one `stream_id` under several `node_id`s and warns.
+as one `stream_id` under several `node_id`s.
 
 ## 6. Security
 
@@ -920,9 +974,11 @@ acknowledged; a live worker keeps its file however long it has been idle.
    `push_node.schema.json` and any other metrics push against `push_payload.schema.json`; key
    streams, dedup, `process`/`system` gauges, `events` and rule 1's identity by `node_id`
    (`null` for revision 4); the database blocks from the newest full push by arrival; a new
-   stream on a known node ends the old one; collisions; rule 1 per node then per database; the
-   resend rule by `attempt`; "scheduled actions not running" after 5 minutes without a full
-   push; 16 tracked nodes and a stream bound per node.
+   stream on a known node ends the old one; a final push ends a node whole; collisions; rule 1
+   (one live node: per node; several: convergence, pending counters held); the resend rule by
+   `attempt`; the database blocks ordered by `database_read_at`; "scheduled actions not
+   running" after 5 minutes without a full push, on the not-reporting alert; 16 tracked nodes
+   and a stream bound per node; the rate limit per secret.
 
 ## 10. The stub
 
@@ -979,7 +1035,9 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
   `push_node.schema.json`, without the database blocks), and the scheduled action's push is the
   full push (`push_kind: "full"`, `database_read_at`) that carries them; `attempt` on every push
   (a resend's new counters no longer depend on the clocks); streams, gauges, events and rule 1
-  per node, the database blocks per database; a new stream on a known node ends the old one; rule
-  1 adopts a URL change only when the database moves as a whole; at most 16 tracked nodes; never
-  a spool directory shared across containers. New canonical examples: `push_rev5_full.json` and
+  per node, the database blocks per database, ordered by `database_read_at` (PostgreSQL's
+  clock); a new stream on a known node ends the old one; a node that stops cleanly sends a final
+  push (`final: true`); with several live nodes rule 1 adopts a URL change only when the
+  database moves as a whole, and holds the pending pushes' counters; at most 16 tracked nodes;
+  the rate limit per secret; never a spool directory shared across containers. New canonical examples: `push_rev5_full.json` and
   `push_rev5_node.json`; the earlier ones are unchanged (a revision 4 push stays valid).

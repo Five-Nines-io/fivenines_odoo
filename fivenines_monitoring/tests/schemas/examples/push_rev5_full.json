@@ -240,6 +240,6 @@
     },
     "sample_interval_seconds": 0.028
   },
-  "database_read_at": 1764243600.028,
+  "database_read_at": 1764243599.981,
   "collector_errors": []
 }
