@@ -30,6 +30,7 @@ import argparse
 import gzip
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -73,8 +74,13 @@ def validate(value, schema, path='$'):
             errors.append('%s: %r < minimum %r' % (path, value, schema['minimum']))
         if 'maximum' in schema and value > schema['maximum']:
             errors.append('%s: %r > maximum %r' % (path, value, schema['maximum']))
-    if isinstance(value, str) and 'maxLength' in schema and len(value) > schema['maxLength']:
-        errors.append('%s: longer than %d' % (path, schema['maxLength']))
+    if isinstance(value, str):
+        if 'maxLength' in schema and len(value) > schema['maxLength']:
+            errors.append('%s: longer than %d' % (path, schema['maxLength']))
+        if 'minLength' in schema and len(value) < schema['minLength']:
+            errors.append('%s: shorter than %d' % (path, schema['minLength']))
+        if 'pattern' in schema and not re.search(schema['pattern'], value):
+            errors.append('%s: does not match %s' % (path, schema['pattern']))
     if isinstance(value, dict):
         for key in schema.get('required', []):
             if key not in value:

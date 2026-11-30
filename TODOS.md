@@ -32,7 +32,9 @@ The takeover through rule 1 is closed (lead decision): a URL change is adopted o
 
 **What:** Model several Odoo nodes sharing one database: send a stable `node_id` (e.g. `/etc/machine-id` hashed with the database name, or a random id kept in the host-local `state.json`) with each push, key `system`/`process` gauges and streams by node on the server, and apply rule 1's stability per node.
 
-**Why:** In v1 (contract section 5, "Limitation: multi-node Odoo") pushes alternate between nodes, gauges flip between machines and every URL change becomes a proposal.
+**Why:** Up to contract revision 4 pushes alternate between nodes, gauges flip between machines and every URL change becomes a proposal.
+
+**Status:** contract revision 5 drafted (#22, section 5 "Multi-node Odoo"); the module side waits for its approval and the server's deploy.
 
 **Context:** module: one field in the payload and the schema (cheap); server: per-node gauges and the per-node rule 1 (the real work). Each node's cron run only sees its own spool, so per-node counters already come apart by `stream_id`.
 

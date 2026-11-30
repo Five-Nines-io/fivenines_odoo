@@ -768,21 +768,43 @@ class TestClient(BaseCase):
         from .stub_server import load_schema, validate
         here = os.path.join(os.path.dirname(__file__), 'schemas')
         examples = os.path.join(here, 'examples')
-        schemas = {'enroll_': 'enroll_request.schema.json', 'push_': 'push_payload.schema.json',
-                   'heartbeat_': 'heartbeat.schema.json'}
+        schemas = [('enroll_', 'enroll_request.schema.json'), ('push_rev5_node', 'push_node.schema.json'),
+                   ('push_', 'push_payload.schema.json'), ('heartbeat_', 'heartbeat.schema.json')]
         names = sorted(os.listdir(examples))
         self.assertEqual(names, ['enroll_conflict_reannounce.json', 'enroll_copy_with_secret.json',
                                  'enroll_with_key.json', 'heartbeat_paused.json', 'push_full.json',
-                                 'push_null_blocks.json'])
+                                 'push_null_blocks.json', 'push_rev5_full.json', 'push_rev5_node.json'])
         for name in names:
             with open(os.path.join(examples, name), encoding='utf-8') as f:
                 raw = f.read()
             body = json.loads(raw)
             self.assertEqual(raw, json.dumps(body, indent=2, ensure_ascii=False) + '\n', name)
-            schema = load_schema(next(v for k, v in schemas.items() if name.startswith(k)))
+            schema = load_schema(next(v for k, v in schemas if name.startswith(k)))
             self.assertEqual(validate(body, schema), [], name)
         push, heartbeat = load_schema('push_payload.schema.json'), load_schema('heartbeat.schema.json')
         self.assertEqual(heartbeat['properties']['instance'], push['properties']['instance'])
+
+    def test_node_push_schema_matches_the_full_push(self):
+        # Value: protects=the revision 5 node push shares every block with the full push (same fields, same rules) and only drops the database blocks, which a full push keeps; fails_when=one schema is edited without the other, or a node push could carry or require crons/database; why_new=#22 (contract revision 5); seam=none; no_claim=the server's own validation
+        from .stub_server import load_schema, validate
+        full, node = load_schema('push_payload.schema.json'), load_schema('push_node.schema.json')
+        for block in ('schema_version', 'sent_at', 'stream_id', 'seq', 'attempt', 'window', 'process',
+                      'events', 'http', 'logs', 'system', 'collector_errors'):
+            self.assertEqual(node['properties'][block], full['properties'][block], block)
+        self.assertEqual(node['properties']['instance']['properties'], full['properties']['instance']['properties'])
+        self.assertLess(set(node['properties']['instance']['required']), set(full['properties']['instance']['required']))
+        self.assertEqual({'crons', 'database', 'database_read_at'} & set(node['properties']), set())
+        self.assertLessEqual({'crons', 'database', 'system', 'instance'}, set(full['required']))
+        self.assertEqual(node['properties']['node_id']['pattern'], full['properties']['node_id']['pattern'])
+        # rev 4 pushes stay valid: the revision 5 fields are optional on a full push
+        self.assertEqual({'push_kind', 'node_id', 'attempt', 'database_read_at'} & set(full['required']), set())
+        examples = os.path.join(os.path.dirname(__file__), 'schemas', 'examples')
+        with open(os.path.join(examples, 'push_rev5_node.json'), encoding='utf-8') as f:
+            body = json.load(f)
+        self.assertNotEqual(validate(body, full), [])  # a node push is not a full push (the order rule)
+        for bad in ('ODOO-WEB-1', 'odoo-web-1', '0' * 31, '0' * 33):
+            self.assertNotEqual(validate(dict(body, node_id=bad), node), [], bad)
+        self.assertNotEqual(validate(dict(body, push_kind='full'), node), [])
 
     def test_no_lone_surrogates_on_the_wire(self):
         # Value: protects=every string the module sends is valid Unicode: lone surrogates (surrogateescape-decoded bytes in a log message or a path) become U+FFFD, a valid pair is kept, keys included; fails_when=json.dumps emits \\udc80 escapes that strict parsers (the server) refuse with a 400 on every push; why_new=#11; seam=none; no_claim=other serializers
