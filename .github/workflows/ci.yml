@@ -5,11 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Publish job: build the 16.0-20.0 branches without pushing"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -32,6 +27,8 @@ jobs:
           for f in $(git ls-files '*.xml'); do python -c "import sys, xml.dom.minidom as m; m.parse(sys.argv[1])" "$f"; done
       - name: install.sh regression tests (no Odoo needed)
         run: tools/test_install.sh
+      - name: Series branches sync tests (no Odoo needed)
+        run: tools/test_sync_series_branches.sh
       - name: JSON schemas parse
         run: for f in fivenines_monitoring/tests/schemas/*.json; do python -m json.tool "$f" > /dev/null; done
       - name: No em dash (U+2014)
@@ -100,6 +97,18 @@ jobs:
           TMPDIR=$RUNNER_TEMP tools/check_release_zip.sh "$out/fivenines_monitoring.zip" fivenines_zip \
             docker run --rm --network host -e HOST=127.0.0.1 -e USER=odoo -e PASSWORD=odoo \
             -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" odoo:${{ matrix.odoo }} --
+      - name: Store and zip installs hold the same version, and upgrade alike
+        run: |
+          # the Odoo Apps store installs '<serie>.x.y' (the series branches), the
+          # zip 'x.y': the next release's migration must run from both
+          out=$(mktemp -d)
+          tools/build_zip.sh HEAD "$out"
+          for direction in FROM TO; do
+            env "FIVENINES_${direction}_SERIE=${{ matrix.odoo }}" TMPDIR=$RUNNER_TEMP \
+              tools/check_release_zip.sh "$out/fivenines_monitoring.zip" "fivenines_store_${direction,,}" \
+              docker run --rm --network host -e HOST=127.0.0.1 -e USER=odoo -e PASSWORD=odoo \
+              -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" odoo:${{ matrix.odoo }} --
+          done
       - name: Upload the log
         if: always()
         uses: actions/upload-artifact@v4
@@ -145,50 +154,3 @@ jobs:
         run: |
           docker run --rm --network host -v "$PWD:/src:ro" -v "$PWD/dist:/dist:ro" \
             ${{ matrix.image }} bash /src/tools/check_install_debian.sh ${{ matrix.odoo }}
-
-  # Publishes the module to the 16.0-20.0 branches the Odoo Apps Store reads
-  # (it indexes one branch per serie), changing only the version in
-  # __manifest__.py (x.y -> <serie>.x.y). Self-hosted installs use the release
-  # zip and Odoo.sh a submodule (release.yml, README): neither needs these
-  # branches. Manual only, dry run by default: nothing is pushed unless dry_run
-  # is unchecked on main.
-  publish:
-    if: github.event_name == 'workflow_dispatch'
-    needs: [lint, test]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    strategy:
-      matrix:
-        serie: ["16.0", "17.0", "18.0", "19.0", "20.0"]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Build the ${{ matrix.serie }} tree
-        run: |
-          set -e
-          version=$(python3 -c "import ast; print(ast.literal_eval(open('fivenines_monitoring/__manifest__.py').read())['version'])")
-          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+$' || { echo "manifest version must be x.y (no serie): $version"; exit 1; }
-          out=$(mktemp -d)
-          cp -r fivenines_monitoring LICENSE README.md "$out/"
-          sed -i "s/'version': '$version'/'version': '${{ matrix.serie }}.$version'/" "$out/fivenines_monitoring/__manifest__.py"
-          grep -q "'version': '${{ matrix.serie }}.$version'" "$out/fivenines_monitoring/__manifest__.py"
-          git config user.name "fivenines-bot"
-          git config user.email "bot@fivenines.io"
-          git worktree add --detach ../publish
-          cd ../publish
-          if git ls-remote --exit-code --heads origin "${{ matrix.serie }}" > /dev/null; then
-            git fetch origin "${{ matrix.serie }}" && git checkout -B "${{ matrix.serie }}" "origin/${{ matrix.serie }}"
-          else
-            git checkout --orphan "${{ matrix.serie }}"
-          fi
-          git rm -rq . > /dev/null 2>&1 || true
-          cp -r "$out"/. .
-          git add -A
-          git commit -qm "Publish fivenines_monitoring ${{ matrix.serie }}.$version from ${GITHUB_SHA::8}" || echo "no change"
-          git log --oneline -1
-          git show --stat HEAD | head -30
-      - name: Push (only when dry_run is false, from main)
-        if: github.ref == 'refs/heads/main' && inputs.dry_run == false
-        run: cd ../publish && git push origin "${{ matrix.serie }}"

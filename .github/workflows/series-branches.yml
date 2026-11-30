@@ -1,0 +1,44 @@
+name: Series branches
+
+# Moves the Odoo Apps store branches (16.0 ... 20.0) to a release tag, by hand
+# (e.g. the first sync to v1.3). The release workflow does the same on every
+# tag. Each series gets one commit on top of the tag that only sets the
+# manifest version to <serie>.x.y: a fast-forward, never forced; a branch
+# edited by hand makes it fail (tools/sync_series_branches.sh). Dry run by
+# default.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v1.3"
+        required: true
+      dry_run:
+        description: "Show what would be pushed, push nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Move the series branches to the tag
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          git config user.name "fivenines-bot"
+          git config user.email "bot@fivenines.io"
+          if [ "$DRY_RUN" = "true" ]; then
+            tools/sync_series_branches.sh "$TAG" --dry-run
+          else
+            tools/sync_series_branches.sh "$TAG"
+          fi

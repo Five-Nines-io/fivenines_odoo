@@ -10,6 +10,10 @@ name: Release
 #   curl -fsSL https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/install.sh | sudo bash
 # checked with shellcheck and run against the official package of 16.0 to 20.0.
 #
+# After the release, the Odoo Apps store branches (16.0 ... 20.0) move to the
+# tag: one commit per series on top of it that only sets the manifest version
+# to <serie>.x.y (tools/sync_series_branches.sh), a fast-forward, never forced.
+#
 # workflow_dispatch builds and checks only (no release), from any branch.
 
 on:
@@ -134,3 +138,19 @@ jobs:
             --title "fivenines_monitoring $VERSION" \
             --notes "One zip for Odoo 16.0 to 20.0, checked to install and upgrade on each. On the official Debian/Ubuntu package, install or upgrade in one command: curl -fsSL https://github.com/Five-Nines-io/fivenines_odoo/releases/latest/download/install.sh | sudo bash (it never restarts Odoo; see the README). Otherwise unpack the zip into an addons directory. SHA256SUMS lists the checksums." \
             dist/fivenines_monitoring.zip "dist/fivenines_monitoring-$VERSION.zip" dist/install.sh dist/SHA256SUMS
+
+  series-branches:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Move the Odoo Apps store branches to the tag
+        run: |
+          git config user.name "fivenines-bot"
+          git config user.email "bot@fivenines.io"
+          tools/sync_series_branches.sh "$GITHUB_REF_NAME"
