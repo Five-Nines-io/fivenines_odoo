@@ -834,6 +834,13 @@ node N whose fingerprint F2 differs from the stored F1:
    once F2 is adopted, and never on a `409`: the server holds them aside. The module changes
    nothing for that (an acknowledged push moves its baseline, and the held counters are the
    server's). So a copy's pushes never count into production.
+4. **A fleet wholly replaced on a new URL** (every node new: none of them pushed before the
+   change, e.g. a redeploy that recreates every container under new hostnames and changes
+   `web.base.url` at the same time) cannot be told from a copy: only a node the server saw
+   before the change can carry it. It lands as a proposal (pending), never as an adoption. The
+   customer accepts the proposal with "Replaces an existing database" (section 5), which moves
+   it onto the original. Changing the URL before or after the redeploy, not with it, or keeping
+   the nodes known (stable hostnames, `FIVENINES_NODE_NAME`), avoids the proposal.
 
 A move is still never guessed: a production that changes its URL while a copy with the old
 fingerprint lives is proposed, as in revision 4.

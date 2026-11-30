@@ -478,6 +478,9 @@ class TestStubRule1Nodes(TransactionCase):
         self.assertEqual(self.push(client, token, b, 'https://new.example.com', 3).status, 200)
         self.assertEqual(self.push(client, token, a, 'https://copy.example.com', 4).status, 409)
         self.assertEqual(inst['fingerprint_components']['base_url'], 'https://new.example.com')
+        # a node never seen before cannot carry a change (a fleet wholly replaced
+        # on a new URL is a proposal), even while the known nodes live
+        self.assertEqual(self.push(client, token, 'c' * 32, 'https://fleet.example.com', 1).status, 409)
         # node b alone (a aged out): revision 4's rule, the instance's last 3
         # accepted pushes all from b's place
         inst['nodes'][a]['last_at'] = 0

@@ -572,7 +572,9 @@ class Handler(BaseHTTPRequestHandler):
         minutes is no longer live, but its push among the last 3 still says
         another place used the token).
 
-        Several live nodes (revision 5): convergence alone decides. The change is
+        Several live nodes (revision 5): only a node seen before the change can
+        start it (a fleet wholly replaced on a new URL is proposed). Then
+        convergence alone decides. The change is
         adopted once every node live at the first new-fingerprint push pushed it
         too; an old-fingerprint push more than converge_after seconds after that
         first push gives the new side a 409. Meanwhile its pushes are accepted,
@@ -594,6 +596,10 @@ class Handler(BaseHTTPRequestHandler):
                 return None, False
             return None, True
         others = sorted(live - {node}) if node else []
+        if others and node not in inst['nodes']:
+            # a node never seen before the change cannot carry it: a fleet
+            # wholly replaced on a new URL is a proposal (contract s5, rule 1)
+            return 409, False
         if not others:
             recent = inst['recent_places'][-STABLE_PUSHES:]
             if all(p == place for p in recent):
