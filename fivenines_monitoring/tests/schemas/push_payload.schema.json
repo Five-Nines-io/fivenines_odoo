@@ -1182,7 +1182,7 @@
     "database_read_at": {
       "type": "number",
       "minimum": 0,
-      "description": "revision 5, required with push_kind full: Unix time (seconds) on PostgreSQL's clock (clock_timestamp() in the reading transaction) when the database blocks (crons, database, the instance's database fields) were read; at the push or earlier (at most 60 s) when the scheduled action handed them to this node's next push. The server orders the database blocks by it and ignores them when sent_at - database_read_at is over 120 s"
+      "description": "revision 5, required with push_kind full: Unix time (seconds) on PostgreSQL's clock (clock_timestamp() in the reading transaction) when the database blocks (crons, database, the instance's database fields) were read; at the push or earlier (at most 60 s) when the scheduled action handed them to this node's next push (the module drops handed blocks past 120 s on its monotonic clock). The server orders the database blocks by it and never stores an older read; it never compares it with sent_at"
     },
     "collector_errors": {
       "type": "array",

@@ -343,7 +343,7 @@ and dedups on `(node_id, stream_id, seq)` (section 5, "Streams per node").
 | `crons` | object or null | Scheduled actions (gauge). |
 | `database` | object or null | PostgreSQL (gauge). |
 | `system` | object or null | Host and container (gauge). |
-| `database_read_at` | float | Revision 5, required on a full push that says `push_kind: "full"`: when the database blocks were read, on PostgreSQL's clock (`clock_timestamp()` in the reading transaction), so every node reads one clock. At the push, or earlier (at most 60 s) when the scheduled action handed them to its node's next push (section 5, "The push model"). The server orders the database blocks by it and takes it as the read time of `crons`; it ignores (reads as absent) database blocks whose `sent_at - database_read_at` is over 120 s. |
+| `database_read_at` | float | Revision 5, required on a full push that says `push_kind: "full"`: when the database blocks were read, on PostgreSQL's clock (`clock_timestamp()` in the reading transaction), so every node reads one clock. At the push, or earlier (at most 60 s) when the scheduled action handed them to its node's next push (section 5, "The push model"). The server orders the database blocks by it, never stores an older read than the one it holds, and takes it as the read time of `crons`. Freshness is the module's guarantee (handed blocks older than 120 s on its monotonic clock are dropped); the server never compares it with `sent_at`, which is on another clock. |
 | `collector_errors` | array | `{collector, type, message}` for each collector that failed (its block is then `null` or partial). `message` is at most 200 chars. |
 
 `instance.fingerprint_change` is `null`, or `"base_url_changed"` on every push from the moment
@@ -685,8 +685,9 @@ scheduled action:
   - the scheduled action pushes a full push at once when the node's last push is 60 s old;
     otherwise it reads the database blocks and hands them to the node's next push (a file next
     to `state.json`), which goes out as full within 60 s with `database_read_at` set. Blocks
-    handed more than 120 s before (node clock) are dropped, never sent; the server's own
-    120 s check on `database_read_at` is the safety net.
+    handed more than 120 s before (on the node's monotonic clock) are dropped, never sent: that
+    check is the guarantee of freshness (the server never compares `database_read_at`, on
+    PostgreSQL's clock, with `sent_at`, on the node's).
   - "Send now" pushes at once (an administrator's click), and a node that stops cleanly sends
     its final push (below), whatever the pacing.
 - **What the timer obeys.** The push job's `active` flag (neutralization or an administrator
@@ -710,7 +711,8 @@ Per mode:
   worker a few milliseconds of CPU a minute (its `RLIMIT_CPU` is per process).
 - **threaded** (`workers = 0`): one process; its thread pushes, the scheduled action runs in
   the same process and both share the pacing above.
-- **gevent**: the long-polling process flushes its counters, the other processes push them.
+- **gevent**: the long-polling process flushes its counters (every 2 s), the other processes
+  push them.
 - **Odoo.sh**: each container elects its own process, so whether Odoo.sh runs the scheduled
   actions in the HTTP workers' container only decides which node sends the full push.
 - **a web-only container with no cron** (`--max-cron-threads=0`): its timer is its only push;
@@ -750,13 +752,15 @@ knows the node counted everything up to its end:
     process exits normally, running the exit path. A second signal forces the exit
     (`os._exit`): no final push.
   - **gevent**: the long-polling process is never the holder; Odoo SIGKILLs it at the start of
-    a graceful stop, so its counters since its last flush (10 s at most) are not in the final
-    push.
+    a graceful stop, so its counters since its last flush are not in the final push. It
+    flushes every 2 s (the other processes every 10 s): it never holds the lock, so that is one
+    small file write, and the loss is at most its last 2 s.
   - **A container stop** (Docker, Kubernetes) sends SIGTERM to Odoo, then SIGKILL after the
     grace period (10 s in Docker, 30 s in Kubernetes by default): the final push fits when
     Odoo's own stop leaves it 5 s.
 - **What the server reads.** A node that ended with a final push (no later push of its stream)
-  counted its windows whole up to the final push's `window.end`. A node that ended without one
+  counted its windows whole up to the final push's `window.end`, except at most the gevent
+  process's last 2 s. A node that ended without one
   (aged out, or a new stream on the node after a crash, a SIGKILL, a forced stop) is unproven
   for its last period: from its last accepted `window.end` to its end. A final push followed by
   another push of the same stream is a handover, not an end: the node goes on.
@@ -771,14 +775,16 @@ knows the node counted everything up to its end:
 - **Per database**: `crons`, `database` (PostgreSQL, size) and the instance's database fields,
   from the full push with the newest `database_read_at` (PostgreSQL's clock, one clock for every
   node; never `sent_at`, the nodes' clocks may differ). A revision 4 full push counts as read at
-  its arrival. Blocks with `sent_at - database_read_at` over 120 s are ignored (read as absent).
-  They are gauges of one PostgreSQL: never summed, never keyed by node.
+  its arrival. The server never stores an older read than the one it holds; their freshness is
+  the module's (handed blocks are dropped past 120 s on the node's monotonic clock). They are
+  gauges of one PostgreSQL: never summed, never keyed by node.
 - **Totals and percentiles**: the database's requests and errors are the sum over its nodes;
   its p95 comes from the `latency_histogram`s summed over the nodes (same bounds on every node),
   never from averaging the nodes' percentiles.
 - **Window-gated verdicts** (the 5xx share, the p95 threshold, the error spike) are given over
   the nodes that counted the window whole; a node that aged out or whose stream ended no longer
-  holds a window open. A node that ended with a final push counted its last windows whole; one
+  holds a window open. A node that ended with a final push counted its last windows whole (but
+  at most the gevent process's last 2 s); one
   that ended without is unproven for its last period ("A clean end").
 
 #### Streams per node
@@ -928,10 +934,10 @@ the scheduled action's run on that node share them (section 5, "The push model")
 | Where | What |
 |---|---|
 | `ir.config_parameter` | `fivenines.enrollment_key` (if pasted in Settings, deleted once an enrollment succeeds), `fivenines.api_url`, `fivenines.paused`, `fivenines.error_messages_off`, `fivenines.instance_secret`, `fivenines.instance_id`, `fivenines.endpoint` (the API URL that issued the secret), `fivenines.fingerprint` (hash + components), `fivenines.enrolled_at`, `fivenines.status` (`pending` / `ignored` with the server's name, `revoked`, `enrollment_refused`, `copy_needs_key`), `fivenines.server_identity` (last acknowledged master pid + start time; from revision 5 one per `node_id`, at most 16, written only on a restart). Written rarely: every write invalidates the ORM caches of all workers. On Odoo 20.0 they go through the typed `get_str`/`set_str` API. |
-| `<tmp>/fivenines-<uid>/<db>-<hash8>/<pid>-<start>.json` | Cumulative counters of one Odoo process, flushed every 10 s and at exit (atomic rename). |
+| `<tmp>/fivenines-<uid>/<db>-<hash8>/<pid>-<start>.json` | Cumulative counters of one Odoo process, flushed every 10 s (every 2 s in the gevent process, revision 5) and at exit (atomic rename). |
 | same dir, `state.json` | Acknowledged baselines, `stream` and `seq`, backoff, a pending enrollment reason, a pending `fingerprint_change`, `paused_since` and `last_heartbeat_at` while paused, last result. `state.lock` serializes pushes (flock). Revision 5: the `attempt` of the current `seq`, when this node last pushed and whether the scheduled action sent it. |
 | same dir, `pusher.lock` (revision 5) | The node's elected pusher holds a `flock` on it for its life (section 5, "The push model"). |
-| same dir, the handed database blocks (revision 5) | The database blocks a scheduled action read for this node's next push, with their read time; dropped past 120 s. |
+| same dir, the handed database blocks (revision 5) | The database blocks a scheduled action read for this node's next push, with their read time (PostgreSQL's clock) and the node's monotonic time of the handover; dropped past 120 s on the monotonic clock. |
 
 Uninstalling the module (module 1.3+) removes every `fivenines.*` parameter (the secret,
 instance id, fingerprint, status, endpoint, a key pasted in Settings, the switches), the Settings
@@ -1037,7 +1043,7 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
   (a resend's new counters no longer depend on the clocks); streams, gauges, events and rule 1
   per node, the database blocks per database, ordered by `database_read_at` (PostgreSQL's
   clock); a new stream on a known node ends the old one; a node that stops cleanly sends a final
-  push (`final: true`); with several live nodes rule 1 adopts a URL change only when the
+  push (`final: true`), whole but at most the gevent process's last 2 s (it flushes every 2 s); with several live nodes rule 1 adopts a URL change only when the
   database moves as a whole, and holds the pending pushes' counters; at most 16 tracked nodes;
   the rate limit per secret; never a spool directory shared across containers. New canonical examples: `push_rev5_full.json` and
   `push_rev5_node.json`; the earlier ones are unchanged (a revision 4 push stays valid).
