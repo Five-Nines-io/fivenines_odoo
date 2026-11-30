@@ -1218,7 +1218,7 @@ class TestPayloadExtras(FiveninesCase, TransactionCase):
     """#5 every URL the database knows, #6 error messages on by default."""
 
     def test_longest_transaction_is_never_negative(self):
-        # Value: protects=longest_transaction_seconds is measured on the clock of the read, never on the reading transaction's start: a transaction that began after it never reads as negative; fails_when=a long run (the cron's transaction, a test class) sends a negative value and the push is refused (422, schema minimum 0); why_new=regression (an intermittent 422 in the Odoo 19 suite while #22 was built); seam=a second cursor holding a newer transaction; no_claim=none
+        # Value: protects=longest_transaction_seconds is measured on the clock of the read, on a fresh pg_stat_activity snapshot: a transaction that began after the reading one never reads as negative, and a long run never reads a stale view; fails_when=a push carries a negative value and is refused (422, schema minimum 0), so the next push carries a 2-3 minute window (a late batch that pauses the window-gated alerts) and Odoo logs "push rejected"; why_new=regression (an intermittent 422 in the Odoo 19 suite, found while building #22); seam=a second cursor holding a newer transaction; no_claim=none
         time.sleep(0.05)  # this test's transaction started earlier
         with self.registry.cursor() as other:
             other.execute('SELECT 1')  # idle in transaction, started after ours

@@ -1283,7 +1283,7 @@ class FiveninesMonitor(models.AbstractModel):
                 'waiting_on_lock': waiting,
             },
             # clock_timestamp(), not now() (this transaction's start: a newer
-            # transaction would read negative)
+            # transaction would read negative and the push be refused)
             'longest_transaction_seconds': round(max(0.0, float(longest)), 3) if longest is not None else None,
             'server_connections_total': server_total,
             'server_max_connections': max_conn,

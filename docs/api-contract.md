@@ -459,7 +459,7 @@ Read with Odoo's own cursor (no extra connection), excluding the module's own jo
 |---|---|
 | `size_bytes` | `pg_database_size(current_database())`. |
 | `connections.total` / `active` / `idle` / `idle_in_transaction` / `waiting_on_lock` | `pg_stat_activity` rows for this database. |
-| `longest_transaction_seconds` | Oldest open transaction on this database (excluding the module's own). `null` if none. |
+| `longest_transaction_seconds` | Oldest open transaction on this database (excluding the module's own), measured at the read (`clock_timestamp()`, on a fresh `pg_stat_activity` snapshot), never negative. `null` if none. Modules 1.0 to 1.4 measured it from the reading transaction's start (`now()`), so a transaction that began after it read as negative (and the push was refused, `422`); module 1.5 fixed it. |
 | `server_connections_total` | Client backends on the whole PostgreSQL server. |
 | `server_max_connections` | `SHOW max_connections`. |
 | `odoo_db_maxconn` | Odoo's pool size (`db_maxconn`). |
