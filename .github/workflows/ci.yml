@@ -116,6 +116,40 @@ jobs:
           name: odoo-${{ matrix.odoo }}-log
           path: odoo.log
 
+  # Contract revision 5 (multi-node): two Odoo servers (prefork; one with the
+  # cron, one web-only) on ONE database against the stub, inside the official
+  # image: one full push a minute, node pushes from both, never two pushes per
+  # node per minute, every request counted once, a final push on a clean stop.
+  multinode:
+    name: multi-node (Odoo ${{ matrix.odoo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        odoo: ["16.0", "17.0", "18.0", "19.0", "20.0"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U odoo" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the official Odoo image
+        run: docker pull odoo:${{ matrix.odoo }}
+      - name: Two nodes on one database (tools/check_multinode.py)
+        run: |
+          set -o pipefail
+          docker run --rm --network host -v "${{ github.workspace }}:/mnt/extra-addons:ro" \
+            odoo:${{ matrix.odoo }} python3 /mnt/extra-addons/tools/check_multinode.py \
+            --odoo odoo --addons-path /mnt/extra-addons \
+            --db-host 127.0.0.1 --db-user odoo --db-password odoo | tee multinode.json
+
   # install.sh (the one-command installer attached to each release) against the
   # official Odoo Debian/Ubuntu package of each serie, as on a customer server.
   install-script:

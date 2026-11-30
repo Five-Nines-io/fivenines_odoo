@@ -183,9 +183,11 @@ def encode_body(payload):
 
 
 class Client:
-    def __init__(self, base_url, user_agent):
+    def __init__(self, base_url, user_agent, timeout=TIMEOUT):
         self.base_url = base_url
         self.user_agent = user_agent
+        # shorter for a node's final push, which never holds a shutdown long
+        self.timeout = timeout
 
     def _post(self, path, token, payload):
         body = encode_body(payload)
@@ -199,7 +201,7 @@ class Client:
         try:
             response = requests.post(
                 self.base_url + path, data=body, headers=headers,
-                timeout=TIMEOUT, allow_redirects=False)
+                timeout=self.timeout, allow_redirects=False)
         except requests.exceptions.Timeout:
             return Result(RETRY, None, message='timeout')
         except requests.exceptions.InvalidHeader:
