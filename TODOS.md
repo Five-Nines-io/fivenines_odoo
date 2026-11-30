@@ -34,7 +34,7 @@ The takeover through rule 1 is closed (lead decision): a URL change is adopted o
 
 **Why:** Up to contract revision 4 pushes alternate between nodes, gauges flip between machines and every URL change becomes a proposal.
 
-**Status:** contract revision 5 merged (#26); the module implements it (#22, not released: the release waits for the server's revision 5 deploy).
+**Status:** done in module 1.6 (contract revision 5, #26 and #27; the server's side: fivenines_server #2672).
 
 **Context:** module: one field in the payload and the schema (cheap); server: per-node gauges and the per-node rule 1 (the real work). Each node's cron run only sees its own spool, so per-node counters already come apart by `stream_id`.
 

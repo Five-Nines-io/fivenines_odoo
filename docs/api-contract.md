@@ -1048,7 +1048,7 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
 - **v1, revision 4** (module 1.3, fivenines_odoo #20; no wire change): uninstalling wipes the
   module's parameters, its stored key and the host's `state.json` (section 8); a key saved on a
   `revoked` database re-enrolls (`manual`).
-- **v1, revision 5** (multi-node, fivenines_odoo #22, fivenines_server #2631; additive,
+- **v1, revision 5** (module 1.6, multi-node, fivenines_odoo #22, fivenines_server #2631; additive,
   `schema_version` stays `1`): every push names its node (`node_id`); every node pushes its own
   spool once a minute from one elected process (a node push, `push_kind: "node"`,
   `push_node.schema.json`, without the database blocks), and the scheduled action's push is the
