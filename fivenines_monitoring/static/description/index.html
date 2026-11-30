@@ -1,28 +1,105 @@
-<section class="oe_container">
-  <div class="oe_row oe_spaced">
-    <div style="text-align: center;">
+<section class="container">
+  <div class="row mt-4">
+    <div class="col-12 text-center">
       <img src="icon.png" alt="Fivenines" width="96" height="96"/>
+      <h2 class="mt-3" style="color: #0F0F3A;">Fivenines Monitoring for Odoo</h2>
+      <h4 style="color: #27279B; font-weight: normal;">Every client's Odoo, on one screen</h4>
+      <p class="lead mt-3">
+        Errors with their messages, slow pages, stuck scheduled actions, the site down: know
+        before your client calls. Odoo.sh and self-hosted.
+      </p>
     </div>
-    <h2 class="oe_slogan">Fivenines Monitoring</h2>
-    <h3 class="oe_slogan">The Odoo.sh "Monitor" tab, for every Odoo you run</h3>
-    <p class="oe_mt32">
-      Install the module, paste your Fivenines enrollment key, done. Every minute, each Odoo
-      instance pushes its own metrics to <a href="https://fivenines.io">Fivenines</a> over HTTPS.
-      Nothing to open on the firewall, no agent to run. Odoo 16, 17, 18, 19 and 20, Community and
-      Enterprise, Odoo.sh and self-hosted.
-    </p>
-    <ul>
-      <li><b>Requests</b>: requests per minute by status, p50 / p95 / p99 latency, SQL per request.</li>
-      <li><b>Errors</b>: ERROR and CRITICAL counts grouped by fingerprint, with the latest message and traceback (credentials masked; can be turned off in Settings).</li>
-      <li><b>Scheduled actions</b>: every active scheduled action with its state (ok, late, stuck, running, failing).</li>
-      <li><b>Database</b>: size, connections, longest transaction.</li>
-      <li><b>System</b>: CPU, memory, disk, with real container limits (cgroup v1/v2).</li>
-      <li><b>Restarts</b>: redeploys show as events, not as gaps.</li>
-    </ul>
-    <p>
-      Each instance gets its own secret, revocable on its own. Copied databases (staging from
-      production) are proposed in Fivenines as new databases, waiting for your approval;
-      neutralized copies stay off until you turn them on. Secrets are never logged.
-    </p>
+  </div>
+
+  <div class="row mt-5">
+    <div class="col-12">
+      <h3 style="color: #0F0F3A;">Up and running in minutes</h3>
+      <p>
+        Install this module, paste the enrollment key of your Fivenines organization in
+        Settings &gt; Fivenines Monitoring, and Save. The database shows up in Fivenines a minute
+        later. There is no agent to install and nothing to open on the server: every minute, the
+        module sends the database's own figures to Fivenines over HTTPS. The key is used once,
+        then removed from the database.
+      </p>
+      <img src="settings_screenshot.png" class="img-fluid mt-3"
+           style="border: 1px solid #DDDDE8;" alt="The module's settings screen in Odoo"/>
+    </div>
+  </div>
+
+  <div class="row mt-5">
+    <div class="col-12">
+      <h3 style="color: #0F0F3A;">Know before your client calls</h3>
+      <p>What goes wrong in an Odoo, each one with its alert in Fivenines.</p>
+    </div>
+    <div class="col-md-6 mt-3">
+      <h5 style="color: #27279B;">Errors, with their message</h5>
+      <p>
+        Every error Odoo logs, grouped by kind, with what Odoo logged and where it happened. A new
+        kind of error sends you one mail. Messages and tracebacks can be turned off in the
+        settings; passwords and tokens in them are always masked.
+      </p>
+    </div>
+    <div class="col-md-6 mt-3">
+      <h5 style="color: #27279B;">Slow pages</h5>
+      <p>
+        The p95 response time of each database, and how many SQL queries a request runs, so a
+        module that reads too much shows.
+      </p>
+    </div>
+    <div class="col-md-6 mt-3">
+      <h5 style="color: #27279B;">Scheduled actions</h5>
+      <p>
+        Late, stuck or, from Odoo 18, failing: the scheduled actions that send the invoices, the
+        emails and the stock updates.
+      </p>
+    </div>
+    <div class="col-md-6 mt-3">
+      <h5 style="color: #27279B;">The site down</h5>
+      <p>
+        The module sends the websites the database knows. Each one can get its own uptime monitor
+        in Fivenines, within your plan, its certificate watched when it serves HTTPS.
+      </p>
+    </div>
+    <div class="col-md-6 mt-3">
+      <h5 style="color: #27279B;">Copies stay apart</h5>
+      <p>
+        A staging branch or a restored copy is proposed in Fivenines, never mixed into
+        production's figures, never billed without a click.
+      </p>
+    </div>
+    <div class="col-md-6 mt-3">
+      <h5 style="color: #27279B;">PostgreSQL and resources</h5>
+      <p>
+        Connections against the pool, the longest transaction, the database size, and the CPU and
+        memory Odoo uses.
+      </p>
+    </div>
+  </div>
+
+  <div class="row mt-4">
+    <div class="col-md-6 mt-3">
+      <img src="placeholder_databases.png" class="img-fluid"
+           style="border: 1px solid #DDDDE8;" alt="The Odoo databases page in Fivenines"/>
+    </div>
+    <div class="col-md-6 mt-3">
+      <img src="placeholder_database.png" class="img-fluid"
+           style="border: 1px solid #DDDDE8;" alt="One Odoo database's page in Fivenines"/>
+    </div>
+  </div>
+
+  <div class="row mt-5 mb-5">
+    <div class="col-12">
+      <h3 style="color: #0F0F3A;">Where it runs</h3>
+      <ul>
+        <li>Odoo 16, 17, 18, 19 and 20, Community and Enterprise.</li>
+        <li>Odoo.sh (with "Deploy on Odoo.sh", or the repository as a Git submodule), or
+          self-hosted, on a server or in Docker.</li>
+        <li>Not Odoo Online: it installs no third-party module.</li>
+      </ul>
+      <p>
+        It needs a Fivenines organization: the enrollment key comes from there. The module's
+        source and its documentation are in its public Git repository.
+      </p>
+    </div>
   </div>
 </section>

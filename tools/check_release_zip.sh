@@ -20,6 +20,14 @@
 # upgrade (-u). The upgrade
 # must run that migration, which proves the serie accepts the serie-free version
 # and compares it with the installed one.
+#
+# The Odoo Apps store installs the same tree with the version prefixed by the
+# serie (the series branches, tools/sync_series_branches.sh). Environment:
+#   FIVENINES_FROM_SERIE=<serie>  install with '<serie>.x.y' (from the store)
+#   FIVENINES_TO_SERIE=<serie>    upgrade to '<serie>.x.(y+1)' (to the store)
+# In every case the migration must see the same installed version,
+# '<serie>.x.y': a database installed from the zip and one installed from the
+# store hold the same version, and migrations/x.(y+1)/ runs from either.
 set -euo pipefail
 zip=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 db=$2
@@ -40,16 +48,23 @@ python3 -m zipfile -e "$zip" "$work"
 chmod -R a+rX "$work"
 test -f "$work/fivenines_monitoring/__manifest__.py"
 addons="--addons-path=${prefix}${work}"
+manifest="$work/fivenines_monitoring/__manifest__.py"
+old=$(python3 -c "import ast, sys; print(ast.literal_eval(open(sys.argv[1]).read())['version'])" "$manifest")
+from_serie="${FIVENINES_FROM_SERIE:-}"
+to_serie="${FIVENINES_TO_SERIE:-}"
+if [ -n "$from_serie" ]; then
+    sed -i "s/'version': '$old'/'version': '$from_serie.$old'/" "$manifest"
+    grep -q "'version': '$from_serie.$old'" "$manifest"
+fi
 
-echo "== install from $(basename "$zip") into $db"
+echo "== install from $(basename "$zip") into $db (version ${from_serie:+$from_serie.}$old)"
 "${args[@]}" -d "$db" -i fivenines_monitoring "$addons" --stop-after-init --log-level=warn \
     --http-port=8599 2>&1 | tail -20
 
-manifest="$work/fivenines_monitoring/__manifest__.py"
-old=$(python3 -c "import ast, sys; print(ast.literal_eval(open(sys.argv[1]).read())['version'])" "$manifest")
 new=$(python3 -c "import sys; p = sys.argv[1].split('.'); p[-1] = str(int(p[-1]) + 1); print('.'.join(p))" "$old")
-sed -i "s/'version': '$old'/'version': '$new'/" "$manifest"
-grep -q "'version': '$new'" "$manifest"
+target="${to_serie:+$to_serie.}$new"
+sed -i "s/'version': '${from_serie:+$from_serie.}$old'/'version': '$target'/" "$manifest"
+grep -q "'version': '$target'" "$manifest"
 mkdir -p "$work/fivenines_monitoring/migrations/$new"
 cat > "$work/fivenines_monitoring/migrations/$new/post-migrate.py" <<'PY'
 import logging
@@ -63,7 +78,7 @@ def migrate(cr, version):
 PY
 chmod -R a+rX "$work"
 
-echo "== upgrade $old -> $new"
+echo "== upgrade ${from_serie:+$from_serie.}$old -> $target (migrations/$new/)"
 log=$("${args[@]}" -d "$db" -u fivenines_monitoring "$addons" --stop-after-init --log-level=warn \
     --http-port=8599 2>&1) || { printf '%s\n' "$log" | tail -40; exit 1; }
 printf '%s\n' "$log" | grep FIVENINES_UPGRADE_OK || {
@@ -71,8 +86,15 @@ printf '%s\n' "$log" | grep FIVENINES_UPGRADE_OK || {
     echo "the upgrade did not run the $new migration" >&2
     exit 1
 }
+line=$(printf '%s\n' "$log" | grep -o 'FIVENINES_UPGRADE_OK serie=[^ ]* from=[^ ]*' | head -1)
+serie=$(printf '%s' "$line" | sed 's/.*serie=\([^ ]*\).*/\1/')
+installed=$(printf '%s' "$line" | sed 's/.*from=\([^ ]*\).*/\1/')
+[ "$installed" = "$serie.$old" ] || {
+    echo "the installed version was $installed, expected $serie.$old" >&2
+    exit 1
+}
 if printf '%s\n' "$log" | grep -E " (ERROR|CRITICAL) $db "; then
     echo "errors logged during the upgrade" >&2
     exit 1
 fi
-echo "OK: $(basename "$zip") installs and upgrades ($old -> $new)"
+echo "OK: $(basename "$zip") installs and upgrades (${from_serie:+$from_serie.}$old -> $target, installed version $installed)"

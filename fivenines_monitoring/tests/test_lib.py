@@ -721,6 +721,33 @@ class TestClient(BaseCase):
             headers = {'Retry-After': 'inf'}
         self.assertIsNone(fn_client._retry_after(_Resp()))
 
+    def test_store_page_follows_the_store_rules(self):
+        # Value: protects=the Odoo Apps store page stays within the vendor guidelines (no JavaScript, no external link, images from static/description only, the allowed style attributes) and every declared image exists, the cover first; fails_when=an edit adds a link the store cuts, a script it refuses, or a missing image; why_new=#23; seam=none; no_claim=the store's own rendering
+        import ast
+        import re
+        module = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(module, '__manifest__.py')) as f:
+            manifest = ast.literal_eval(f.read())
+        images = manifest['images']
+        self.assertEqual(images[0], 'static/description/banner.png', 'the cover image comes first')
+        for image in images + ['static/description/icon.png']:
+            self.assertTrue(os.path.isfile(os.path.join(module, image)), image)
+        self.assertFalse([i for i in images if 'placeholder' in i and i.endswith('_screenshot.png')],
+                         'a placeholder must never be the big screenshot')
+        with open(os.path.join(module, 'static', 'description', 'index.html'), encoding='utf-8') as f:
+            page = f.read()
+        self.assertEqual([c for c in page if ord(c) > 127], [], 'ASCII only')
+        self.assertIsNone(re.search(r'<script|javascript:|on[a-z]+=|href=|https?://', page, re.I))
+        for src in re.findall(r'src="([^"]+)"', page):
+            self.assertNotIn('/', src, src)
+            self.assertTrue(os.path.isfile(os.path.join(module, 'static', 'description', src)), src)
+        allowed = re.compile(r'^(color|font-[a-z-]+|margin(-[a-z]+)?|padding(-[a-z]+)?|border(-[a-z-]+)?)$')
+        for style in re.findall(r'style="([^"]*)"', page):
+            for prop in filter(None, (p.split(':')[0].strip() for p in style.split(';'))):
+                self.assertRegex(prop, allowed)
+        self.assertEqual(manifest['license'], 'LGPL-3')
+        self.assertNotIn('price', manifest, 'a free app')
+
     def test_manifest_version_fits_every_serie(self):
         # Value: protects=one tree and one release zip install and upgrade on 16 to 20: the manifest version is serie-free and two-part (x.y), so this serie accepts it and its migration folders run here too; fails_when=someone sets 16.0.x.y.z (refused by the other series) or x.y.z (Odoo 16 then never runs a migration); why_new=#8; seam=none; no_claim=the Apps Store
         import ast

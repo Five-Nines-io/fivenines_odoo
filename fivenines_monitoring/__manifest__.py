@@ -22,11 +22,19 @@ Nothing to open on the firewall: the instance pushes, Fivenines never pulls.
     # runs a migration of a three-part x.y.z version (it takes x.y.z for a full
     # serie version). Each release bumps y; migrations go in migrations/x.y/.
     # The publish workflow prefixes the serie on the Apps Store branches.
-    'version': '1.3',
+    'version': '1.4',
     'category': 'Administration',
     'author': 'Fivenines',
     'website': 'https://fivenines.io',
     'license': 'LGPL-3',
+    # the Odoo Apps store's cover image is the first entry; the others are the
+    # images of static/description/index.html (tools/make_store_images.py)
+    'images': [
+        'static/description/banner.png',
+        'static/description/settings_screenshot.png',
+        'static/description/placeholder_databases.png',
+        'static/description/placeholder_database.png',
+    ],
     'depends': ['base', 'web'],
     'external_dependencies': {'python': ['psutil', 'requests']},
     'data': [

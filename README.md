@@ -186,9 +186,8 @@ python3 tools/e2e_local.py --odoo-bin <odoo>/odoo-bin --python <venv>/bin/python
 
 CI (`.github/workflows/ci.yml`) runs the tests on Odoo 16, 17, 18, 19 and 20 with the official Docker
 images and PostgreSQL 16, and checks on each that the release zip installs and upgrades
-(`tools/build_zip.sh`, `tools/check_release_zip.sh`). A manual `publish` job builds the
-`16.0`-`20.0` branches for the Odoo Apps Store only (it indexes one branch per Odoo version; dry
-run by default).
+(`tools/build_zip.sh`, `tools/check_release_zip.sh`), also from and to the Odoo Apps store's
+`<serie>.x.y` versions.
 
 ### Releasing
 
@@ -200,8 +199,9 @@ would be refused by the other series, and Odoo 16 never runs the migrations of a
 1. Set `'version': 'x.y'` in `fivenines_monitoring/__manifest__.py`, merge to `main`.
 2. Tag and push: `git tag vx.y && git push origin vx.y`. The `Release` workflow
    (`.github/workflows/release.yml`) builds the zip, checks it on 16.0 to 20.0, and publishes the
-   GitHub release marked latest, so the link above serves it at once.
-3. Optionally, run the `publish` job for the Odoo Apps Store.
+   GitHub release marked latest, so the link above serves it at once. It then moves the Odoo
+   Apps store branches `16.0` to `20.0` to the tag (one version-only commit per series, a
+   fast-forward; see [docs/apps-store.md](docs/apps-store.md)).
 
 To check a zip locally: `tools/build_zip.sh HEAD dist`, then
 `tools/check_release_zip.sh dist/fivenines_monitoring.zip <new database> <python> <odoo-bin>
