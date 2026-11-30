@@ -103,6 +103,8 @@ in each database: in developer mode, Apps > Fivenines Monitoring > Upgrade, or
 | Allow plain `http://` API URLs (testing only) | - | `fivenines_allow_insecure_http = True` | `FIVENINES_ALLOW_INSECURE_HTTP` |
 | Keep counting requests with `log_level = warn` (default on) | - | `fivenines_capture_quiet_werkzeug` | `FIVENINES_CAPTURE_QUIET_WERKZEUG` |
 | Spool directory (default `<tmp>/fivenines-<uid>`) | - | `fivenines_spool_dir` | `FIVENINES_SPOOL_DIR` |
+| Name of this node (replicas sharing machine-id AND hostname) | - | `fivenines_node_name` | `FIVENINES_NODE_NAME` |
+| Each node pushes its own figures (default on; off: the scheduled action's push only) | - | `fivenines_node_push` | `FIVENINES_NODE_PUSH` |
 
 The most specific value wins: Settings, then the config file, then the environment. A key in
 the config file or the environment ships with your deployment and enrolls every database that has
@@ -155,12 +157,13 @@ startup: it is harmless, Odoo keeps the value.
 
 ## Limitations
 
-- Several Odoo servers behind a load balancer, sharing one database: each node keeps its own
-  counters and stream (the spool directory is local), and the push runs on whichever node picks
-  the scheduled action. Fivenines then sees pushes alternating between the nodes: request and
-  error counters add up across them, system figures alternate between machines, and a change of
-  `web.base.url` shows up as a database waiting for approval. Contract revision 5 (section 5,
-  "Multi-node Odoo") fixes this with a push from every node; the module does not send it yet.
+- Several Odoo servers sharing one database (behind a load balancer, or web replicas with a
+  cron container): each node (machine or container) pushes its own figures once a minute,
+  named by a `node_id`, from one elected process, and the scheduled action's push carries the
+  database's own (contract section 5, "Multi-node Odoo"). Two replicas that share the machine-id
+  AND the hostname need `FIVENINES_NODE_NAME` (docs/install.md). Never share the spool directory
+  between containers. `FIVENINES_NODE_PUSH=0` (or `fivenines_node_push = False`) turns the
+  nodes' own pushes off: the scheduled action's push alone, as before revision 5.
 - With `log_level = debug_sql` Odoo itself logs every SQL statement with its values, including
   the row that stores the secret. Do not run production at that level.
 - Error messages and tracebacks are sent as logged (bounded: 2000 and 8000 characters) unless

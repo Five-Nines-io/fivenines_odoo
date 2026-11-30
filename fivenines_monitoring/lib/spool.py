@@ -7,6 +7,9 @@ Layout (one directory per database and PostgreSQL target):
         <pid>-<start>.json    cumulative counters of one Odoo process
         state.json            the cron's bookkeeping (acked baselines, backoff)
         state.lock            flock(2) target, so two pushes never overlap
+        pusher.lock           held for its life by the node's elected pusher
+        handover.json         database blocks a scheduled action handed to the
+                              node's next push (contract revision 5)
 
 * `<uid>` keeps two Odoo services running as different users apart, and lets
   us refuse a directory another local user pre-created (symlink games).
@@ -33,6 +36,8 @@ import time
 
 STATE_FILE = 'state.json'
 LOCK_FILE = 'state.lock'
+PUSHER_LOCK = 'pusher.lock'
+HANDOVER_FILE = 'handover.json'
 _PROC_RE = re.compile(r'^(\d+)-(\d+)\.json$')
 
 

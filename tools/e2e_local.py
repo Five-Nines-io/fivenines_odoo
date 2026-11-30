@@ -138,7 +138,7 @@ class Run:
         """Wait until the instance of `db` made `count` pushes after `after`."""
         deadline = time.time() + timeout
         while time.time() < deadline:
-            got = [p for p in self.all_pushes() if p['payload']['instance']['database'] == db
+            got = [p for p in self.all_pushes() if p['payload']['instance']['fingerprint_components']['database'] == db
                    and p['received_at'] > after]
             if len(got) >= count:
                 return got
@@ -179,9 +179,9 @@ class Run:
             'sql_per_request': http.get('sql_queries_per_request'),
             'errors': p['logs']['error_count'] if p['logs'] else None,
             'events': [e['type'] for e in p['events']],
-            'crons_active': (p['crons'] or {}).get('active_count'),
-            'db_size_bytes': (p['database'] or {}).get('size_bytes'),
-            'db_connections': ((p['database'] or {}).get('connections') or {}).get('total'),
+            'crons_active': (p.get('crons') or {}).get('active_count'),
+            'db_size_bytes': (p.get('database') or {}).get('size_bytes'),
+            'db_connections': ((p.get('database') or {}).get('connections') or {}).get('total'),
             'cpu_host_pct': ((p['system'] or {}).get('host') or {}).get('cpu_usage_percent'),
             'odoo_rss_bytes': ((p['system'] or {}).get('odoo_processes') or {}).get('rss_bytes'),
             'cgroup': ((p['system'] or {}).get('cgroup') or {}).get('version'),
@@ -219,7 +219,7 @@ class Run:
         self.wait_pushes(self.db_a, 1, t1 + 1)
         # sum over the pushes after the traffic (it may straddle two minutes)
         time.sleep(65)
-        pushes = [p for p in self.all_pushes() if p['payload']['instance']['database'] == self.db_a
+        pushes = [p for p in self.all_pushes() if p['payload']['instance']['fingerprint_components']['database'] == self.db_a
                   and p['received_at'] > t1]
         self.stop()
         total = sum_status(pushes)
@@ -246,11 +246,11 @@ class Run:
         self.stop()
         out = {}
         for db, want in ((self.db_a, (30, 2)), (self.db_b, (7, 1))):
-            pushes = [p for p in self.all_pushes() if p['payload']['instance']['database'] == db
+            pushes = [p for p in self.all_pushes() if p['payload']['instance']['fingerprint_components']['database'] == db
                       and p['received_at'] > t1]
             total = sum_status(pushes)
             first_events = [e['type'] for p in self.all_pushes()
-                            if p['payload']['instance']['database'] == db and p['received_at'] > t0
+                            if p['payload']['instance']['fingerprint_components']['database'] == db and p['received_at'] > t0
                             for e in p['payload']['events']]
             out[db] = {'pushes_after_traffic': len(pushes), 'requests_counted': total,
                        'events_since_start': sorted(set(first_events)),
@@ -260,7 +260,7 @@ class Run:
             assert total.get('4xx', 0) == want[1], (db, total)
             assert pushes[-1]['payload']['process']['mode'] == 'prefork'
         times = sorted(p['received_at'] for p in self.all_pushes()
-                       if p['payload']['instance']['database'] == self.db_a and p['received_at'] > t0)
+                       if p['payload']['instance']['fingerprint_components']['database'] == self.db_a and p['received_at'] > t0)
         out['push_intervals_seconds_db_a'] = [round(b - a, 1) for a, b in zip(times, times[1:])]
         self.report['scenarios']['workers_2_two_databases'] = out
         assert 'server_restart' in out[self.db_a]['events_since_start'], out[self.db_a]
@@ -275,7 +275,7 @@ class Run:
         copy = self.wait_copy(a_id)
         self.stop()
         copy_id = copy['instance_id']
-        early = [p for p in self.all_pushes() if p['payload']['instance']['database'] == self.db_copy]
+        early = [p for p in self.all_pushes() if p['payload']['instance']['fingerprint_components']['database'] == self.db_copy]
         self.report['scenarios']['copied_database'] = {
             'original_instance': a_id, 'copy_instance': copy_id,
             'copy_state': copy['state'], 'copy_credential': copy['credential'],
