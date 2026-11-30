@@ -1,14 +1,11 @@
-"""Render the Odoo Apps store images of static/description/.
+"""Render the Odoo Apps store's cover image, static/description/banner.png.
 
     python3 tools/make_store_images.py fivenines_monitoring/static/description
 
-- banner.png (1120x560): the store's cover image (the manifest's `images`
-  key, first entry): the Fivenines mark (tools/make_icon.py, the design
-  system's Logo), the name, and the marketing page's headline.
-- placeholder_databases.png, placeholder_database.png (1600x1000): stand-ins
-  for screenshots of the real Fivenines Odoo pages, to be replaced before the
-  listing is published (see docs/apps-store.md). They are named without the
-  "_screenshot" suffix, so the store never shows one as the big screenshot.
+banner.png (1120x560) is the store's cover image (the manifest's `images` key,
+first entry): the Fivenines mark (tools/make_icon.py, the design system's Logo),
+the name, and the marketing page's headline. The screenshots are real captures,
+not generated here (docs/apps-store.md says where they come from).
 
 Needs Pillow and the Liberation Sans fonts (fonts-liberation).
 """
@@ -55,27 +52,7 @@ def banner(path):
     image.convert('RGB').save(path, optimize=True)
 
 
-def placeholder(path, title, lines):
-    w, h = 1600, 1000
-    image = Image.new('RGB', (w, h), (0xEE, 0xEE, 0xF3))
-    draw = ImageDraw.Draw(image)
-    draw.rectangle([20, 20, w - 20, h - 20], outline=(0x9A, 0x9A, 0xB0), width=6)
-    draw.text((80, 380), 'PLACEHOLDER', font=font(True, 96), fill=(0x6D, 0x6D, 0xEA))
-    draw.text((80, 510), title, font=font(True, 48), fill=(0x22, 0x22, 0x33))
-    for i, line in enumerate(lines):
-        draw.text((80, 590 + i * 50), line, font=font(False, 34), fill=(0x44, 0x44, 0x55))
-    image.save(path, optimize=True)
-
-
 if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else '.'
     banner(os.path.join(out, 'banner.png'))
-    placeholder(os.path.join(out, 'placeholder_databases.png'),
-                'Replace with: the Fivenines "Odoo databases" page',
-                ['Every database with its environment, p95 and scheduled actions,',
-                 'taken from a Fivenines dev server with planted data.'])
-    placeholder(os.path.join(out, 'placeholder_database.png'),
-                "Replace with: one Odoo database's page in Fivenines",
-                ['Its errors with their message, slow pages and scheduled actions,',
-                 'taken from a Fivenines dev server with planted data.'])
     print('written in', out)
