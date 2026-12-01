@@ -35,17 +35,23 @@ which Odoo prefixes with the serie) hold the same installed version, and the nex
 
 1. Done (2026-11-30): the store page's images are real.
    - `banner_screenshot.png` (1120x560): the cover, the big screenshot and the card. The
-     marketing pages' gradient, the Fivenines mark, the words and `databases.png` in a window
-     (module 1.7, the founder's choice "B").
+     marketing pages' gradient, the Fivenines mark, the words and the "Odoo databases" page in a
+     window (module 1.7, the founder's choice "B"; its copy of that page is
+     `tools/store_banner/databases.png`).
    - `settings.png`: the module's settings screen in Odoo, with real figures (a push that
      counted requests and workers), cropped to the form.
-   - `databases.png`: the Fivenines "Odoo databases" page.
-   - `database.png`: one database's page (acme-production: its KPIs and three 24 h charts).
+   - `databases.png`: the Fivenines "Odoo databases" page, in the "Group: health" view.
+   - `database.png`: one database's page (acme-production: its KPIs and two 24 h charts).
 
    The two Fivenines pages come from a fivenines_server development database with demo data, the
    "Demo" organization, cropped to the page content (no sidebar, no account). Refresh them the
    same way, keeping the file names, and never name another file `..._screenshot.png`: the banner
    stays the cover, the big screenshot and the card (a test checks it).
+
+   **Same height (module 1.8):** the store page shows `databases.png` and `database.png` side by
+   side, so they have identical pixel sizes (1356x743 today; a test checks it). Crop both to the
+   same height. The list shot uses the "Group: health" view so that a row divider lands on that
+   shared height, rather than a row cut in half.
 2. Release (the tag moves the series branches).
 
 ## Publishing (the founder, from Fivenines' odoo.com account)
@@ -62,9 +68,10 @@ which Odoo prefixes with the serie) hold the same installed version, and the nex
 
 - `python3 tools/make_icon.py fivenines_monitoring/static/description/icon.png`
 - `tools/render_banner.sh` (the banner, `banner_screenshot.png`): renders
-  `tools/store_banner/banner.html` in headless Chrome at 1120x560, scale 1, with `databases.png`
-  in its window. Needs google-chrome or chromium and the network (Inter from Google Fonts).
-  Rebuild it after `databases.png` changes.
+  `tools/store_banner/banner.html` in headless Chrome at 1120x560, scale 1, with its own copy of
+  the list page (`tools/store_banner/databases.png`, the one approved with banner B) in its
+  window. Needs google-chrome or chromium and the network (Inter from Google Fonts). Replacing
+  that copy changes the banner: a founder's call.
 - `python3 tools/screenshot_settings.py <odoo url> <database> <out.png>` (the settings screen of
   a running Odoo enrolled to the stub, after real traffic and a push that counted it, so "Last
   push" reads requests and workers), then crop to the form and downscale to 1600 px wide.
