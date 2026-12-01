@@ -22,7 +22,7 @@ Nothing to open on the firewall: the instance pushes, Fivenines never pulls.
     # runs a migration of a three-part x.y.z version (it takes x.y.z for a full
     # serie version). Each release bumps y; migrations go in migrations/x.y/.
     # The publish workflow prefixes the serie on the Apps Store branches.
-    'version': '1.7',
+    'version': '1.8',
     'category': 'Administration',
     'author': 'Fivenines',
     'website': 'https://fivenines.io',
