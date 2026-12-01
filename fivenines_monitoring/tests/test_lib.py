@@ -766,7 +766,7 @@ class TestClient(BaseCase):
         self.assertIsNone(fn_client._retry_after(_Resp()))
 
     def test_store_page_follows_the_store_rules(self):
-        # Value: protects=the Odoo Apps store page stays within the vendor guidelines (no JavaScript, no external link, images from static/description only, the allowed style attributes) and every declared image exists; the banner (1120x560) is the cover and the only *_screenshot file, so it is also the big screenshot and the store's card; fails_when=an edit adds a link the store cuts, a script it refuses, a missing image, or another *_screenshot file becomes the card; why_new=#23, the 1.7 store images (founder review); seam=none; no_claim=the store's own rendering
+        # Value: protects=the Odoo Apps store page stays within the vendor guidelines (no JavaScript, no external link, images from static/description only, the allowed style attributes) and every declared image exists; the banner (1120x560) is the cover and the only *_screenshot file, so it is also the big screenshot and the store's card; the two Fivenines screenshots shown side by side have identical pixel sizes; fails_when=an edit adds a link the store cuts, a script it refuses, a missing image, another *_screenshot file becomes the card, or the side-by-side screenshots differ in height; why_new=#23, the 1.7 and 1.8 store images (founder review); seam=none; no_claim=the store's own rendering
         import ast
         import re
         module = os.path.dirname(os.path.dirname(__file__))
@@ -784,10 +784,16 @@ class TestClient(BaseCase):
                          ['static/description/banner_screenshot.png'])
         self.assertEqual(sorted(f for f in os.listdir(description) if '_screenshot' in f),
                          ['banner_screenshot.png'], 'no other file can become the card')
-        with open(os.path.join(description, 'banner_screenshot.png'), 'rb') as f:
-            head = f.read(24)
-        self.assertEqual(head[:8], b'\x89PNG\r\n\x1a\n')
-        self.assertEqual((int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')), (1120, 560))
+        def png_size(name):
+            with open(os.path.join(description, name), 'rb') as f:
+                head = f.read(24)
+            self.assertEqual(head[:8], b'\x89PNG\r\n\x1a\n', name)
+            return int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')
+
+        self.assertEqual(png_size('banner_screenshot.png'), (1120, 560))
+        # the page shows the two Fivenines screenshots side by side: one height
+        self.assertEqual(png_size('databases.png'), png_size('database.png'),
+                         'the two Fivenines screenshots have identical pixel sizes')
         self.assertFalse([i for i in images if 'placeholder' in i], 'no placeholder ships')
         with open(os.path.join(module, 'static', 'description', 'index.html'), encoding='utf-8') as f:
             page = f.read()
