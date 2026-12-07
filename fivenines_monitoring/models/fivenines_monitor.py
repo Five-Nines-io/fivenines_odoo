@@ -50,10 +50,18 @@ P_ENROLLED_AT = 'fivenines.enrolled_at'
 P_STATUS = 'fivenines.status'
 P_SERVER = 'fivenines.server_identity'
 P_ENDPOINT = 'fivenines.endpoint'        # the API URL the secret was issued by
-P_MESSAGES_OFF = 'fivenines.error_messages_off'
+P_MESSAGES_OFF = 'fivenines.error_messages_off'   # the database's own switch
+# whether Fivenines allows error messages for this database (contract revision
+# 6, config.error_messages: the organization's setting, or this database's own
+# override set in Fivenines): 'on', 'off', or unset before any answer carried
+# one. Texts go out only while it is 'on'.
+P_CONFIG_MESSAGES = 'fivenines.config_error_messages'
 SETTINGS_PARAMS = (P_KEY, P_PAUSED, P_API_URL, P_MESSAGES_OFF)
 STATE_PARAMS = (P_SECRET, P_INSTANCE, P_FINGERPRINT, P_ENROLLED_AT, P_STATUS, P_SERVER,
-                P_ENDPOINT)
+                P_ENDPOINT, P_CONFIG_MESSAGES)
+# where it rides in every 2xx answer of /enroll and /collect (the contract's
+# `config` object, reserved since revision 2, defined by revision 6)
+CONFIG_KEY, CONFIG_MESSAGES = 'config', 'error_messages'
 # a component change that means "another database" (a copy). base_url alone
 # does not: Odoo rewrites it on admin logins.
 KEY_NEEDED_STATES = ('revoked', 'ignored', 'copy_needs_key')
@@ -158,6 +166,23 @@ def _server_name(data):
 
 def _truthy(value):
     return (value or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def messages_on(params):
+    """Whether error messages and tracebacks are sent (contract revision 6):
+    only once Fivenines allows them (config.error_messages), and then unless
+    this database's own switch is off. Before any answer carried it: off."""
+    return params.get(P_CONFIG_MESSAGES) == 'on' and not _truthy(params.get(P_MESSAGES_OFF))
+
+
+def config_messages(result):
+    """config.error_messages of a 2xx answer: 'on', 'off', or None when the
+    answer carries none (a server before revision 6) or one this module cannot
+    read: then the last stored value stands."""
+    data = result.data if isinstance(getattr(result, 'data', None), dict) else {}
+    config = data.get(CONFIG_KEY)
+    value = config.get(CONFIG_MESSAGES) if isinstance(config, dict) else None
+    return ('on' if value else 'off') if isinstance(value, bool) else None
 
 
 def _key_hash(key):
@@ -314,6 +339,17 @@ class FiveninesMonitor(models.AbstractModel):
             icp = api.Environment(cr, SUPERUSER_ID, {})['ir.config_parameter']
             for k, v in values.items():
                 icp_set(icp, k, v)
+
+    @api.model
+    def _fn_take_config(self, params, result):
+        """Store the config.error_messages an answer carries, when it changed
+        (every write clears the ORM caches of every worker). `params` is updated
+        too, so the rest of the run follows it."""
+        value = config_messages(result)
+        if value is not None and params.get(P_CONFIG_MESSAGES) != value:
+            self._fn_store({P_CONFIG_MESSAGES: value})
+            params[P_CONFIG_MESSAGES] = value
+        return value
 
     @api.model
     def _fn_forget_settings_key(self, params):
@@ -805,6 +841,8 @@ class FiveninesMonitor(models.AbstractModel):
         }
         result = fn_client.Client(api_url, self._fn_user_agent()).push(secret, body)
         state['last_heartbeat_at'] = now  # success or not: the next one is a pace away
+        if result.ok or result.kind == fn_client.PENDING:
+            self._fn_take_config(params, result)
         if result.ok:
             if status.get('state') in ('revoked', 'ignored', 'pending'):
                 self._fn_store({P_STATUS: False})
@@ -879,7 +917,7 @@ class FiveninesMonitor(models.AbstractModel):
             'instance_id': params.get(P_INSTANCE),
             'previous_server': server,
             'data_path': data_path,
-            'messages_on': not _truthy(params.get(P_MESSAGES_OFF)),
+            'messages_on': messages_on(params),
         }
 
     @api.model
@@ -943,6 +981,7 @@ class FiveninesMonitor(models.AbstractModel):
         result = api_client.enroll(value, body)
         now = time.time()
         if result.accepted:
+            self._fn_take_config(params, result)
             data = result.data
             pending = result.kind == fn_client.PENDING
             status_json = json.dumps({'state': 'pending', 'name': _server_name(data), 'at': int(now)}) \
@@ -1041,6 +1080,8 @@ class FiveninesMonitor(models.AbstractModel):
     def _fn_handle_push(self, api_client, directory, state, params, components, digest,
                         payload, commit, result, now):
         base = {'status': result.status, 'seq': payload['seq']}
+        if result.ok or result.kind == fn_client.PENDING:
+            self._fn_take_config(params, result)
         if result.ok:
             apply_ack(state, payload, commit, now)
             store = {}
@@ -1133,7 +1174,7 @@ class FiveninesMonitor(models.AbstractModel):
         COLLECTOR.flush(self.env.cr.dbname)
         parts, commit = node_parts(directory, state, now, server,
                                    previous_server(params.get(P_SERVER), node_id), data_path,
-                                   not _truthy(params.get(P_MESSAGES_OFF)), errors)
+                                   messages_on(params), errors)
         commit.update(node_id=node_id, data_path=data_path)
         if kind == 'node':
             instance = self._fn_instance_node(components, digest)
@@ -1309,7 +1350,8 @@ class FiveninesMonitor(models.AbstractModel):
             'name': status.get('name'),
             'cron_active': bool(cron and cron.sudo().active),
             'neutralized': components['neutralized'],
-            'messages': not _truthy(params.get(P_MESSAGES_OFF)),
+            'messages': messages_on(params),
+            'messages_from_fivenines': params.get(P_CONFIG_MESSAGES),
             'key_source': source,
             'enrolled': bool(params.get(P_SECRET)),
             'instance_id': params.get(P_INSTANCE),

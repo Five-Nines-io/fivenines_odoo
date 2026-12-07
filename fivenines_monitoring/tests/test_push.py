@@ -1145,7 +1145,8 @@ class TestApproval(FiveninesCase, TransactionCase):
     def test_lone_surrogates_never_reach_the_wire(self):
         # Value: protects=a logged error holding lone surrogates is pushed as valid Unicode (the strict stub, like the server, answers 400 to an escaped lone surrogate); fails_when=every push is refused until Odoo logs a newer occurrence; why_new=#11; seam=a process file written by the test; no_claim=the real server parser
         requests.post(self.stub.url + '/_stub/policy', json={'new': 'monitored'}, timeout=5)
-        self.run_push()
+        self.stub.state.config = {'error_messages': True}  # Fivenines allows texts (revision 6)
+        self.run_push()  # its answers carry config.error_messages
         s = stats.empty_stats()
         stats.record_log(s, 'ERROR', 'f00dfeed', {
             'logger': 'odoo.x', 'level': 'ERROR', 'message_template': 'cannot read %s',
@@ -1236,8 +1237,9 @@ class TestPayloadExtras(FiveninesCase, TransactionCase):
         self.run_push()
         self.assertEqual(self.last_payload()['instance']['urls'], ['https://erp.example.com'])
 
-    def test_error_messages_on_by_default_and_switch(self):
-        # Value: protects=each error group carries its latest message and traceback by default, and the settings switch sends groups and counts only; fails_when=messages are dropped by default or sent while switched off; why_new=#6 (founder decision); seam=none; no_claim=credential masking (test_lib)
+    def test_error_messages_on_once_allowed_and_switch(self):
+        # Value: protects=once the organization allows them (revision 6), each error group carries its latest message and traceback by default, and the database's settings switch sends groups and counts only; fails_when=messages are dropped while allowed or sent while switched off; why_new=#6 (founder decision), revised 2026-12-07; seam=the stub's policy; no_claim=credential masking (test_lib)
+        self.stub.state.config = {'error_messages': True}
         self.run_push()
         import psutil
         child = subprocess.Popen(['sleep', '60'])
@@ -1472,7 +1474,9 @@ class TestSettings(FiveninesCase, TransactionCase):
         self.assertFalse(fresh.fivenines_enrollment_key)
         self.assertTrue(fresh.fivenines_state.startswith('Enrolled'), fresh.fivenines_state)
         self.assertTrue(fresh.fivenines_last_push)
-        self.assertTrue(fresh.fivenines_send_error_messages, 'error messages are on by default')
+        self.assertFalse(fresh.fivenines_send_error_messages,
+                         'error messages are off until the organization turns them on (revision 6)')
+        self.assertTrue(fresh.fivenines_messages_locked)
         self.assertEqual(fresh.fivenines_instance_id, fm.icp_get(self.icp, fm.P_INSTANCE))
         action = fresh.action_fivenines_reenroll()
         self.assertEqual(action['params']['type'], 'warning', action)  # no key: nothing forgotten

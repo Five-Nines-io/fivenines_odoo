@@ -28,6 +28,9 @@
                         <field name="fivenines_key_source"/>
                         <field name="fivenines_paused"/>
                         <field name="fivenines_send_error_messages"/>
+                        <field name="fivenines_messages_locked" invisible="1"/>
+                        <!-- read-only / invisible per Odoo version: res_config_settings._get_view -->
+                        <field name="fivenines_messages_note"/>
                         <field name="fivenines_api_url" groups="base.group_no_one"
                                placeholder="https://api.fivenines.io"/>
                     </group>

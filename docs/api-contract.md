@@ -51,6 +51,11 @@ When this document and a schema disagree, the schema wins. Fix both in the same 
   keeps its secret, but Odoo deactivated its push cron and the module never re-activates it by
   itself. One click on the copy's settings screen ("Turn it on") does; the copy then announces
   itself as above and lands as pending.
+- **Error messages are the organization's choice** (revision 6). Error messages and
+  tracebacks can hold personal data, so they are off unless the Fivenines organization turns
+  them on: one switch for the whole organization, sent to every database with every answer
+  (section 4, "Error messages from Fivenines"). Once it is on, each database can still turn
+  them off.
 - **Unknown is `null`, never `0`.** A `0` in a payload is a measurement. Anything the module could
   not measure is `null` (or the whole block is `null`), and the reason may appear in
   `collector_errors`.
@@ -167,6 +172,9 @@ enrollment (the issue's install flow, step 4), or attach the existing monitors w
 | `422` / `400` / `413` | payload refused (contract drift) | Bounded backoff (section 7), warning logged at most every 15 min. |
 | `429` | rate limited | Waits `Retry-After` seconds (capped at 1 hour), else 60 s. |
 | `404`, `5xx`, timeout, connection error | not deployed yet / transient | Bounded backoff (section 7). |
+
+Revision 6: every 2xx answer (`201`, `200`, `202`) also carries the `config` object (section 4,
+"Error messages from Fivenines").
 
 #### Pending and ignored
 
@@ -395,7 +403,7 @@ Long-polling and websocket requests are counted like any request.
 
 | Field | Meaning |
 |---|---|
-| `messages` | `on` (the default) or `off` (an administrator turned "Send error messages" off in Settings). Says whether the `last_*` texts below are sent. |
+| `messages` | `on` or `off`: whether the `last_*` texts below are sent. `on` only while Fivenines allows error messages (`config.error_messages`, section 4, "Error messages from Fivenines") and this database's "Send error messages" is on (its default once allowed). `off` by default: before any answer carried `config`, while Fivenines does not allow them (the organization's setting or the database's override there), or when a database administrator turned them off in Odoo. Modules 1.0 to 1.8 sent `on` by default. |
 | `warning_count`, `error_count`, `critical_count` | Records at that level for this database in the window. |
 | `fingerprints` | Top 50 ERROR/CRITICAL groups by count: `{fingerprint, count, logger, level, message_template, exception_type, exception_origin, location, last_seen_at, last_message, last_traceback}`. |
 | `fingerprints_truncated` | More groups existed (or a process hit its 100-group cap). |
@@ -525,7 +533,7 @@ instead of firing "stopped sending":
 
 | Status | Meaning | Module behaviour |
 |---|---|---|
-| `200` (any 2xx but 202) | Accepted. Body `{"status": "ok", "state": "monitored"}`; an optional `config` object is reserved for later and ignored today. | Marks the counters as acknowledged, deletes the spool files of dead processes, resets the failure count, clears a `revoked`, `pending` or `ignored` status. |
+| `200` (any 2xx but 202) | Accepted. Body `{"status": "ok", "state": "monitored", "config": {"error_messages": false}}` (`config`: revision 6, below; ignored by modules before 1.9). | Marks the counters as acknowledged, deletes the spool files of dead processes, resets the failure count, clears a `revoked`, `pending` or `ignored` status. |
 | `202` | Waiting for approval: nothing was stored. Body `{"status": "pending", "state": "pending", "name": "<display name>", "retry_after": 900}`. | Keeps the credentials, drops the window's counters, checks again after `retry_after` (section 3, "Pending"). |
 | `410` | Ignored in Fivenines. Body `{"status": "error", "code": "ignored", "name": "<display name>", "message": "..."}`. | Records `ignored`: no automatic request any more (section 3). |
 | `401` | Unknown, revoked or disabled instance token. | Keeps the secret, records `revoked`, stops pushing and tries again once every 24 h ("Send now" tries at once). It never re-enrolls on its own: that would undo the revocation. A later 2xx resumes on the same instance; an administrator's "Re-enroll" starts over as a new instance. A copy of a revoked database (new fingerprint) may enroll. |
@@ -535,6 +543,40 @@ instead of firing "stopped sending":
 | `400` / `413` / `422` | Payload refused. | Bounded backoff. The counters are kept (the window grows), warning logged at most every 15 min. Put a short reason in `message`. |
 | `429` | Rate limited. | Waits `Retry-After` (capped at 1 hour), else 60 s. |
 | `404`, `5xx`, timeout, connection error | Transient. | Bounded backoff (section 7). |
+
+### Error messages from Fivenines: `config` (revision 6)
+
+Every 2xx answer of `/enroll` (`201`, `200`, `202`) and of `/collect` (`200`, `202`, the paused
+heartbeat's `200` too) carries the `config` object, reserved since revision 2 and defined here:
+
+```json
+{"status": "ok", "state": "monitored", "config": {"error_messages": false}}
+```
+
+| Field | Meaning |
+|---|---|
+| `config.error_messages` | Whether this database may send error messages and tracebacks (`last_message`, `last_traceback`): the EFFECTIVE value for this database. Fivenines computes it from the organization's setting (one switch for the whole organization, off by default) and, where set, that database's own override in Fivenines (the organization's default, on, or off). |
+
+Module side (1.9+):
+
+- It stores the value of every answer that carries one (`fivenines.config_error_messages`),
+  and writes it only when it changes. An absent `config` (a server before revision 6), or an
+  `error_messages` that is not a boolean, keeps the last stored value: off if none was ever
+  stored.
+- It sends the texts only while the stored value allows them AND the database's own "Send error
+  messages" is on, which is its default once Fivenines allows them. Before any answer carried
+  one (a fresh install, or a server before revision 6) it sends none: `logs.messages` is `off`.
+- While Fivenines does not allow them, "Send error messages" is read-only in Settings, with the
+  note "Turned off in Fivenines" (the organization's setting or the database's override), or
+  "Off until Fivenines turns them on" before any answer. The module never writes the database
+  administrator's own switch (`fivenines.error_messages_off`): saving the settings meanwhile
+  keeps that choice for when Fivenines allows them.
+- A change applies from the next push: the push whose answer brought it was built before.
+
+Server side: while the value is off for a database, the server drops any `last_message` and
+`last_traceback` it receives from it (modules 1.0 to 1.8 send them by default), and it answers
+every 2xx with `config`. Modules 1.0 to 1.8 ignore the object: they read only named keys of an
+answer.
 
 ## 5. Fingerprint and copies
 
@@ -903,12 +945,14 @@ as one `stream_id` under several `node_id`s.
   administrators only. The settings screen never displays it.
 - The server must not log the `Authorization` header (Rails `filter_parameters` does not cover
   headers; check the request logging).
-- **The payload carries error messages and tracebacks by default** (`logs.messages = "on"`,
-  section 4): they can contain customer data (a partner name, an order reference, a value from a
-  failed constraint). An administrator can turn them off in Settings ("Send error messages");
-  the push then carries only groups and counts (`messages: "off"`). Credentials are masked in
-  every message and traceback in both modes (section 4). The rest of the payload is message
-  templates, cron names, URLs, counts and sizes.
+- **Error messages and tracebacks are off by default** (revision 6): they can contain customer
+  data (a partner name, an order reference, a value from a failed constraint). The push carries
+  only groups and counts (`logs.messages = "off"`) until the Fivenines organization turns error
+  messages on (section 4, "Error messages from Fivenines"); a database administrator can then turn
+  them off again for one database ("Send error messages" in Settings). Credentials are masked in
+  every message and traceback (section 4). While the organization's setting is off, the server
+  drops any text it receives. The rest of the payload is message templates, cron names, URLs,
+  counts and sizes.
 
 ## 7. Retry and backoff (module side)
 
@@ -945,7 +989,7 @@ the scheduled action's run on that node share them (section 5, "The push model")
 
 | Where | What |
 |---|---|
-| `ir.config_parameter` | `fivenines.enrollment_key` (if pasted in Settings, deleted once an enrollment succeeds), `fivenines.api_url`, `fivenines.paused`, `fivenines.error_messages_off`, `fivenines.instance_secret`, `fivenines.instance_id`, `fivenines.endpoint` (the API URL that issued the secret), `fivenines.fingerprint` (hash + components), `fivenines.enrolled_at`, `fivenines.status` (`pending` / `ignored` with the server's name, `revoked`, `enrollment_refused`, `copy_needs_key`), `fivenines.server_identity` (last acknowledged master pid + start time; from revision 5 one per `node_id`, at most 16, written only on a restart). Written rarely: every write invalidates the ORM caches of all workers. On Odoo 20.0 they go through the typed `get_str`/`set_str` API. |
+| `ir.config_parameter` | `fivenines.enrollment_key` (if pasted in Settings, deleted once an enrollment succeeds), `fivenines.api_url`, `fivenines.paused`, `fivenines.error_messages_off` (the database's own switch), `fivenines.config_error_messages` (revision 6: `config.error_messages`, `on` / `off`, unset before any answer carried it), `fivenines.instance_secret`, `fivenines.instance_id`, `fivenines.endpoint` (the API URL that issued the secret), `fivenines.fingerprint` (hash + components), `fivenines.enrolled_at`, `fivenines.status` (`pending` / `ignored` with the server's name, `revoked`, `enrollment_refused`, `copy_needs_key`), `fivenines.server_identity` (last acknowledged master pid + start time; from revision 5 one per `node_id`, at most 16, written only on a restart). Written rarely: every write invalidates the ORM caches of all workers. On Odoo 20.0 they go through the typed `get_str`/`set_str` API. |
 | `<tmp>/fivenines-<uid>/<db>-<hash8>/<pid>-<start>.json` | Cumulative counters of one Odoo process, flushed every 10 s (every 2 s in the gevent process, revision 5) and at exit (atomic rename). |
 | same dir, `state.json` | Acknowledged baselines, `stream` and `seq`, backoff, a pending enrollment reason, a pending `fingerprint_change`, `paused_since` and `last_heartbeat_at` while paused, last result. `state.lock` serializes pushes (flock). Revision 5: the `attempt` of the current `seq`, when this node last pushed and whether the scheduled action sent it. |
 | same dir, `pusher.lock` (revision 5) | The node's elected pusher holds a `flock` on it for its life (section 5, "The push model"). |
@@ -997,6 +1041,10 @@ acknowledged; a live worker keeps its file however long it has been idle.
    `attempt`; the database blocks ordered by `database_read_at`; "scheduled actions not
    running" after 5 minutes without a full push, on the not-reporting alert; 16 tracked nodes
    and a stream bound per node; the rate limit per secret.
+8. Revision 6 (section 4, "Error messages from Fivenines"): one error messages setting per
+   organization, off by default, and a per-database override; the effective value as
+   `config: {"error_messages": <bool>}` in every 2xx answer of
+   `/enroll` and `/collect`; while it is off, drop any `last_message` / `last_traceback` received.
 
 ## 10. The stub
 
@@ -1016,6 +1064,9 @@ endpoints on loopback: `GET /_stub/state`, `POST /_stub/revoke {"instance_id"}`,
 "disabled"}` (403 on its pushes and on `/enroll` with its secret), `POST /_stub/policy {"new", "retry_after"}`
 (new databases start `monitored` or `pending`; the pending check interval),
 `POST /_stub/reset`. It records paused heartbeats in `heartbeats` (`paused_at` on the instance).
+Revision 6: `POST /_stub/policy {"error_messages": true|false|null}` sets the
+`config.error_messages` it sends with every 2xx answer (`null`, the default: no `config`, like a
+server before revision 6).
 
 Example bodies, valid against the schemas and kept so by the module's tests, live in
 `fivenines_monitoring/tests/schemas/examples/`: the server vendors them byte-identical.
@@ -1060,3 +1111,13 @@ Example bodies, valid against the schemas and kept so by the module's tests, liv
   database moves as a whole, and holds the pending pushes' counters; at most 16 tracked nodes;
   the rate limit per secret; never a spool directory shared across containers. New canonical examples: `push_rev5_full.json` and
   `push_rev5_node.json`; the earlier ones are unchanged (a revision 4 push stays valid).
+- **v1, revision 6** (module 1.9, the founder's decision of 2026-12-07; additive, no schema
+  change, `schema_version` stays `1`): error messages are the organization's choice. One
+  setting for the whole Fivenines organization, off by default (and a per-database override
+  in Fivenines), sent as the effective `config: {"error_messages": <bool>}` with every 2xx
+  answer of `/enroll` and `/collect`, the `config` object reserved since revision 2 (section 4,
+  "Error messages from Fivenines"); the module sends `last_message` / `last_traceback` only
+  while it allows them and the database's own switch is on (on by default once allowed), none
+  before any answer carried it, and locks the switch in Settings meanwhile; the server drops the
+  texts while the value is off. Modules 1.0 to 1.8 ignore the field and send texts by
+  default.
