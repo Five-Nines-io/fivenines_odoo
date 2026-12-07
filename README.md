@@ -9,9 +9,11 @@ Nothing to open on the firewall, no agent to run.
   SQL time per request. Each database counts only its own requests, even on a multi-database
   server.
 - **Errors**: ERROR and CRITICAL counts, grouped by fingerprint (logger, message template,
-  exception type and origin), with the latest message and traceback of each group. Messages
-  and tracebacks can contain business data (a partner name, an order reference); turn them off
-  with "Send error messages" in Settings. Credentials are masked in them either way.
+  exception type and origin). The latest message and traceback of each group can contain
+  business data (a partner name, an order reference), so they are **off by default**: your
+  Fivenines organization turns them on (one setting for the whole organization), and each
+  database can then turn them off with "Send error messages" in Settings. Credentials are masked
+  in them either way.
 - **Scheduled actions**: every active scheduled action with its state (ok, late, stuck, running
   and, Odoo 18+, failing), the ones to look at first.
 - **Database**: size, connections by state, longest transaction, server connection usage.
@@ -105,7 +107,7 @@ in each database: in developer mode, Apps > Fivenines Monitoring > Upgrade, or
 | Enrollment key | "Fivenines enrollment key" | `fivenines_enrollment_key` | `FIVENINES_ENROLLMENT_KEY` |
 | API URL (default `https://api.fivenines.io`) | "Fivenines API URL" (developer mode) | `fivenines_api_url` | `FIVENINES_API_URL` |
 | Pause this database (Fivenines then shows it as Paused: a heartbeat every 15 min, no metrics) | "Pause monitoring" | - | - |
-| Send error messages and tracebacks (default on) | "Send error messages" | - | - |
+| Send error messages and tracebacks (off until your Fivenines organization turns them on; then on by default) | "Send error messages" (read-only while Fivenines has not turned them on) | - | - |
 | Allow plain `http://` API URLs (testing only) | - | `fivenines_allow_insecure_http = True` | `FIVENINES_ALLOW_INSECURE_HTTP` |
 | Keep counting requests with `log_level = warn` (default on) | - | `fivenines_capture_quiet_werkzeug` | `FIVENINES_CAPTURE_QUIET_WERKZEUG` |
 | Spool directory (default `<tmp>/fivenines-<uid>`) | - | `fivenines_spool_dir` | `FIVENINES_SPOOL_DIR` |
@@ -172,8 +174,9 @@ startup: it is harmless, Odoo keeps the value.
   nodes' own pushes off: the scheduled action's push alone, as before revision 5.
 - With `log_level = debug_sql` Odoo itself logs every SQL statement with its values, including
   the row that stores the secret. Do not run production at that level.
-- Error messages and tracebacks are sent as logged (bounded: 2000 and 8000 characters) unless
-  "Send error messages" is off. Credentials in them (passwords and tokens in URLs, DSNs,
+- Once your Fivenines organization turns error messages on, messages and tracebacks are sent as
+  logged (bounded: 2000 and 8000 characters) unless "Send error messages" is off for the
+  database. Credentials in them (passwords and tokens in URLs, DSNs,
   `Authorization` headers, `password=`/`api_key:` pairs, bearer tokens, JWTs, long hex keys) are
   masked by patterns, which cannot recognize a secret in every shape (free text, an unnamed
   value).
