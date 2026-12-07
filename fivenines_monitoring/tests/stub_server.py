@@ -20,9 +20,12 @@ Test-only endpoints (loopback clients only, never part of the contract):
     POST /_stub/accept   {"instance_id": "..."}     Monitor a pending database
     POST /_stub/disable  {"instance_id": "...", "disabled": true}  disable one (403)
     POST /_stub/ignore   {"instance_id": "..."}     Ignore it (final)
-    POST /_stub/policy   {"new": "monitored"|"pending", "retry_after": 900}
+    POST /_stub/policy   {"new": "monitored"|"pending", "retry_after": 900,
+                          "error_messages": true|false|null}
                          how a first enrollment with a key lands (copies are
-                         always pending), and the pending check interval
+                         always pending), the pending check interval, and the
+                         config.error_messages sent with every 2xx answer
+                         (revision 6; null: no config sent)
     POST /_stub/reset
 """
 
@@ -146,6 +149,9 @@ class StubState:
         self.heartbeats = []
         self.enroll_bodies = []
         self.converge_after = 300  # rule 1 under several nodes: an old fingerprint after this -> 409
+        # revision 6: the config object sent with every 2xx answer of /enroll
+        # and /collect; None sends none (a server before revision 6)
+        self.config = None
         self.schema_errors = []
 
     def public(self):
@@ -206,6 +212,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- helpers -------------------------------------------------------
     def _send(self, status, body, headers=None):
+        config = self.state.config if self.state else None
+        if (config is not None and 200 <= status < 300 and isinstance(body, dict)
+                and self.path.startswith('/odoo/v1/')):
+            # contract revision 6: the config object rides on every 2xx answer
+            # of /enroll and /collect
+            body = dict(body, config=config)
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -305,6 +317,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/_stub/policy':
                 st.new_policy = body.get('new', st.new_policy)
                 st.retry_after = int(body.get('retry_after', st.retry_after))
+                if 'error_messages' in body:  # revision 6; null: send no config
+                    st.config = (None if body['error_messages'] is None
+                                 else {'error_messages': bool(body['error_messages'])})
             elif self.path == '/_stub/reset':
                 st.instances.clear()
                 st.tokens.clear()
@@ -315,6 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                 st.failures.clear()
                 st.schema_errors.clear()
                 st.new_policy = 'monitored'
+                st.config = None
                 st.retry_after = 900
             else:
                 return self._send(404, {'status': 'error', 'message': 'not found'})
