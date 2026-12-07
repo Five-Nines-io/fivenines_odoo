@@ -2,3 +2,4 @@
 from . import test_lib
 from . import test_push
 from . import test_nodes
+from . import test_policy

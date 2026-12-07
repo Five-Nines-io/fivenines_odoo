@@ -1,10 +1,11 @@
 # Part of Fivenines Monitoring. License LGPL-3.
 from datetime import datetime, timezone
 
-from odoo import _, api, fields, models
+from odoo import _, api, fields, models, release
 from odoo.exceptions import AccessError
 
-from .fivenines_monitor import P_API_URL, P_KEY, P_MESSAGES_OFF, P_PAUSED, _truthy, icp_get, icp_set
+from .fivenines_monitor import (P_API_URL, P_KEY, P_MESSAGES_OFF, P_ORG_MESSAGES, P_PAUSED,
+                                icp_set, messages_on)
 
 
 def _fmt_ts(ts):
@@ -30,9 +31,13 @@ class ResConfigSettings(models.TransientModel):
         help='Leave empty for https://api.fivenines.io. Can also be set with fivenines_api_url in '
              'the Odoo config file or the FIVENINES_API_URL environment variable.')
     fivenines_send_error_messages = fields.Boolean(
-        string='Send error messages', default=True,
+        string='Send error messages', default=False,
         help='Send the latest message and traceback of each error group (passwords, tokens and '
-             'API keys are always masked). Off: only the error groups and their counts are sent.')
+             'API keys are always masked). Off: only the error groups and their counts are sent. '
+             'Off until your Fivenines organization turns error messages on; then on by default, '
+             'and this switch turns them off for this database.')
+    fivenines_messages_locked = fields.Boolean(compute='_compute_fivenines_messages')
+    fivenines_messages_note = fields.Char(string='Error messages', compute='_compute_fivenines_messages')
     fivenines_key_source = fields.Char(string='Key source', compute='_compute_fivenines_status')
     fivenines_state = fields.Char(string='State', compute='_compute_fivenines_status')
     fivenines_instance_id = fields.Char(string='Instance', compute='_compute_fivenines_status')
@@ -42,21 +47,56 @@ class ResConfigSettings(models.TransientModel):
     @api.model
     def get_values(self):
         res = super().get_values()
-        off = icp_get(self.env['ir.config_parameter'].sudo(), P_MESSAGES_OFF)
-        res['fivenines_send_error_messages'] = not _truthy(off)
+        # what is sent: the organization's policy, then this database's switch
+        res['fivenines_send_error_messages'] = messages_on(self.env['fivenines.monitor']._fn_params())
         return res
 
     def set_values(self):
         super().set_values()
-        # stored inverted: a False boolean parameter cannot be stored on 16-19
-        icp_set(self.env['ir.config_parameter'].sudo(), P_MESSAGES_OFF,
-                None if self.fivenines_send_error_messages else 'True')
+        if self.env['fivenines.monitor']._fn_params().get(P_ORG_MESSAGES) == 'on':
+            # stored inverted: a False boolean parameter cannot be stored on 16-19.
+            # Locked (the organization has not allowed messages): the
+            # database's own choice is kept for when it does.
+            icp_set(self.env['ir.config_parameter'].sudo(), P_MESSAGES_OFF,
+                    None if self.fivenines_send_error_messages else 'True')
         if self.fivenines_enrollment_key:
             monitor = self.env['fivenines.monitor']
             if monitor._fn_status()['status'] == 'revoked':
                 # a key saved on a database Fivenines no longer knows connects it
                 # again at once (a Re-enroll, #20), not at the next minute
                 monitor._fn_run(trigger='settings')
+
+    @api.depends('fivenines_enrollment_key', 'fivenines_paused')
+    def _compute_fivenines_messages(self):
+        # depends: Odoo 16 computes a new settings record's fields through its
+        # dependencies (without any, the form gets no value and the lock is lost)
+        policy = self.env['fivenines.monitor']._fn_params().get(P_ORG_MESSAGES)
+        for rec in self:
+            rec.fivenines_messages_locked = policy != 'on'
+            rec.fivenines_messages_note = (
+                False if policy == 'on'
+                else _('Turned off by your Fivenines organization') if policy == 'off'
+                else _('Off until your Fivenines organization turns them on'))
+
+    @api.model
+    def _get_view(self, view_id=None, view_type='form', **options):
+        """Lock "Send error messages" while the organization has not allowed
+        them: `attrs` on Odoo 16, expressions from 17 (one view file for 16-20).
+        Depends on the Odoo version only, so the view cache stays right."""
+        arch, view = super()._get_view(view_id, view_type, **options)
+        if view_type == 'form':
+            modern = release.version_info[0] >= 17
+            for node in arch.xpath("//field[@name='fivenines_send_error_messages']"):
+                if modern:
+                    node.set('readonly', 'fivenines_messages_locked')
+                else:
+                    node.set('attrs', "{'readonly': [('fivenines_messages_locked', '=', True)]}")
+            for node in arch.xpath("//field[@name='fivenines_messages_note']"):
+                if modern:
+                    node.set('invisible', 'not fivenines_messages_locked')
+                else:
+                    node.set('attrs', "{'invisible': [('fivenines_messages_locked', '=', False)]}")
+        return arch, view
 
     @api.depends('fivenines_enrollment_key', 'fivenines_paused')
     def _compute_fivenines_status(self):
