@@ -24,8 +24,8 @@ Test-only endpoints (loopback clients only, never part of the contract):
                           "error_messages": true|false|null}
                          how a first enrollment with a key lands (copies are
                          always pending), the pending check interval, and the
-                         organization's error messages policy sent with every
-                         2xx answer (revision 6; null: none sent)
+                         config.error_messages sent with every 2xx answer
+                         (revision 6; null: no config sent)
     POST /_stub/reset
 """
 
@@ -149,9 +149,9 @@ class StubState:
         self.heartbeats = []
         self.enroll_bodies = []
         self.converge_after = 300  # rule 1 under several nodes: an old fingerprint after this -> 409
-        # revision 6: the organization's policy sent with every 2xx answer of
-        # /enroll and /collect; None sends none (a server before revision 6)
-        self.policy = None
+        # revision 6: the config object sent with every 2xx answer of /enroll
+        # and /collect; None sends none (a server before revision 6)
+        self.config = None
         self.schema_errors = []
 
     def public(self):
@@ -212,12 +212,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- helpers -------------------------------------------------------
     def _send(self, status, body, headers=None):
-        policy = self.state.policy if self.state else None
-        if (policy is not None and 200 <= status < 300 and isinstance(body, dict)
+        config = self.state.config if self.state else None
+        if (config is not None and 200 <= status < 300 and isinstance(body, dict)
                 and self.path.startswith('/odoo/v1/')):
-            # contract revision 6: the organization's policy rides on every
-            # 2xx answer of /enroll and /collect
-            body = dict(body, policy=policy)
+            # contract revision 6: the config object rides on every 2xx answer
+            # of /enroll and /collect
+            body = dict(body, config=config)
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -317,8 +317,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/_stub/policy':
                 st.new_policy = body.get('new', st.new_policy)
                 st.retry_after = int(body.get('retry_after', st.retry_after))
-                if 'error_messages' in body:  # revision 6; null: send no policy
-                    st.policy = (None if body['error_messages'] is None
+                if 'error_messages' in body:  # revision 6; null: send no config
+                    st.config = (None if body['error_messages'] is None
                                  else {'error_messages': bool(body['error_messages'])})
             elif self.path == '/_stub/reset':
                 st.instances.clear()
@@ -330,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                 st.failures.clear()
                 st.schema_errors.clear()
                 st.new_policy = 'monitored'
-                st.policy = None
+                st.config = None
                 st.retry_after = 900
             else:
                 return self._send(404, {'status': 'error', 'message': 'not found'})

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from odoo import _, api, fields, models, release
 from odoo.exceptions import AccessError
 
-from .fivenines_monitor import (P_API_URL, P_KEY, P_MESSAGES_OFF, P_ORG_MESSAGES, P_PAUSED,
+from .fivenines_monitor import (P_API_URL, P_KEY, P_MESSAGES_OFF, P_CONFIG_MESSAGES, P_PAUSED,
                                 icp_set, messages_on)
 
 
@@ -34,8 +34,8 @@ class ResConfigSettings(models.TransientModel):
         string='Send error messages', default=False,
         help='Send the latest message and traceback of each error group (passwords, tokens and '
              'API keys are always masked). Off: only the error groups and their counts are sent. '
-             'Off until your Fivenines organization turns error messages on; then on by default, '
-             'and this switch turns them off for this database.')
+             'Off until Fivenines turns error messages on; then on by default, and this switch '
+             'turns them off for this database.')
     fivenines_messages_locked = fields.Boolean(compute='_compute_fivenines_messages')
     fivenines_messages_note = fields.Char(string='Error messages', compute='_compute_fivenines_messages')
     fivenines_key_source = fields.Char(string='Key source', compute='_compute_fivenines_status')
@@ -47,15 +47,15 @@ class ResConfigSettings(models.TransientModel):
     @api.model
     def get_values(self):
         res = super().get_values()
-        # what is sent: the organization's policy, then this database's switch
+        # what is sent: what Fivenines allows (config.error_messages), then this database's switch
         res['fivenines_send_error_messages'] = messages_on(self.env['fivenines.monitor']._fn_params())
         return res
 
     def set_values(self):
         super().set_values()
-        if self.env['fivenines.monitor']._fn_params().get(P_ORG_MESSAGES) == 'on':
+        if self.env['fivenines.monitor']._fn_params().get(P_CONFIG_MESSAGES) == 'on':
             # stored inverted: a False boolean parameter cannot be stored on 16-19.
-            # Locked (the organization has not allowed messages): the
+            # Locked (Fivenines has not allowed messages): the
             # database's own choice is kept for when it does.
             icp_set(self.env['ir.config_parameter'].sudo(), P_MESSAGES_OFF,
                     None if self.fivenines_send_error_messages else 'True')
@@ -70,18 +70,19 @@ class ResConfigSettings(models.TransientModel):
     def _compute_fivenines_messages(self):
         # depends: Odoo 16 computes a new settings record's fields through its
         # dependencies (without any, the form gets no value and the lock is lost)
-        policy = self.env['fivenines.monitor']._fn_params().get(P_ORG_MESSAGES)
+        allowed = self.env['fivenines.monitor']._fn_params().get(P_CONFIG_MESSAGES)
         for rec in self:
-            rec.fivenines_messages_locked = policy != 'on'
+            rec.fivenines_messages_locked = allowed != 'on'
             rec.fivenines_messages_note = (
-                False if policy == 'on'
-                else _('Turned off by your Fivenines organization') if policy == 'off'
-                else _('Off until your Fivenines organization turns them on'))
+                False if allowed == 'on'
+                # 'off': the organization's setting, or this database's own
+                # override, both set in Fivenines
+                else _('Turned off in Fivenines') if allowed == 'off'
+                else _('Off until Fivenines turns them on'))
 
     @api.model
     def _get_view(self, view_id=None, view_type='form', **options):
-        """Lock "Send error messages" while the organization has not allowed
-        them: `attrs` on Odoo 16, expressions from 17 (one view file for 16-20).
+        """Lock "Send error messages" while Fivenines has not allowed them: `attrs` on Odoo 16, expressions from 17 (one view file for 16-20).
         Depends on the Odoo version only, so the view cache stays right."""
         arch, view = super()._get_view(view_id, view_type, **options)
         if view_type == 'form':

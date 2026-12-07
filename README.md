@@ -107,7 +107,7 @@ in each database: in developer mode, Apps > Fivenines Monitoring > Upgrade, or
 | Enrollment key | "Fivenines enrollment key" | `fivenines_enrollment_key` | `FIVENINES_ENROLLMENT_KEY` |
 | API URL (default `https://api.fivenines.io`) | "Fivenines API URL" (developer mode) | `fivenines_api_url` | `FIVENINES_API_URL` |
 | Pause this database (Fivenines then shows it as Paused: a heartbeat every 15 min, no metrics) | "Pause monitoring" | - | - |
-| Send error messages and tracebacks (off until your Fivenines organization turns them on; then on by default) | "Send error messages" (read-only while your organization has not turned them on) | - | - |
+| Send error messages and tracebacks (off until your Fivenines organization turns them on; then on by default) | "Send error messages" (read-only while Fivenines has not turned them on) | - | - |
 | Allow plain `http://` API URLs (testing only) | - | `fivenines_allow_insecure_http = True` | `FIVENINES_ALLOW_INSECURE_HTTP` |
 | Keep counting requests with `log_level = warn` (default on) | - | `fivenines_capture_quiet_werkzeug` | `FIVENINES_CAPTURE_QUIET_WERKZEUG` |
 | Spool directory (default `<tmp>/fivenines-<uid>`) | - | `fivenines_spool_dir` | `FIVENINES_SPOOL_DIR` |
